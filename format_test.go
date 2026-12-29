@@ -16,28 +16,42 @@ import (
 // chunkOf is an item of a file's list for tests: a hash that follows from a
 // number, and a length.
 func chunkOf(seed byte, length uint32) ChunkRef {
-	return ChunkRef{Hash: HashOf([]byte{seed}), Length: length}
+	return chunkOfAlg(HashAlgSHA256, seed, length)
+}
+
+func chunkOfAlg(alg HashAlg, seed byte, length uint32) ChunkRef {
+	return ChunkRef{Hash: HashOf(alg, []byte{seed}), Length: length}
 }
 
 // smallFile is a file of one chunk.
 func smallFile(t *testing.T, seed byte) Target {
 	t.Helper()
-	return must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(seed, uint32(seed)+1)})).Target()
+	return smallFileAlg(t, HashAlgSHA256, seed)
+}
+
+func smallFileAlg(t *testing.T, alg HashAlg, seed byte) Target {
+	t.Helper()
+	return must[*FileList](t)(NewFileList(alg, []ChunkRef{chunkOfAlg(alg, seed, uint32(seed)+1)})).Target()
 }
 
 // folderNamed is a folder with a small file under each of these names.
 func folderNamed(t *testing.T, names ...string) *FolderList {
 	t.Helper()
+	return folderNamedAlg(t, HashAlgSHA256, names...)
+}
+
+func folderNamedAlg(t *testing.T, alg HashAlg, names ...string) *FolderList {
+	t.Helper()
 	entries := make([]Entry, len(names))
 	for index, name := range names {
-		entries[index] = plainEntry(t, name, smallFile(t, byte(index)))
+		entries[index] = plainEntry(t, name, smallFileAlg(t, alg, byte(index)))
 	}
-	return must[*FolderList](t)(NewFolderList(entries))
+	return must[*FolderList](t)(NewFolderList(alg, entries))
 }
 
 // entryBytes is an entry's bytes, written by hand.
 func entryBytes(kind byte, size uint64, hash Hash, name string, extra []byte) []byte {
-	return joined([]byte{kind}, be64(size), hash[:], be16(len(name)), []byte(name), extra)
+	return joined([]byte{kind}, be64(size), hash.Bytes(), be16(len(name)), []byte(name), extra)
 }
 
 var noExtra = []byte{0, 0}
@@ -59,101 +73,105 @@ func takes(t *testing.T, what string, err error) {
 }
 
 func TestEveryHashCoversExactlyTheBytesTheFormatNames(t *testing.T) {
-	// A file's list item, and its leaf.
-	first, second := chunkOf(1, 5), chunkOf(2, 7)
-	item := joined(first.Hash[:], be32(5))
-	one := must[*FileList](t)(NewFileList([]ChunkRef{first}))
-	if !bytes.Equal(one.Encode(), item) {
-		t.Fatal("a file's list of one item is not that item's bytes")
-	}
-	firstLeaf := oracleSHA([]byte{0x00}, item)
-	if first.leaf() != (node{hash: firstLeaf, size: 5}) {
-		t.Fatal("an item's leaf is not the hash of its mark and its bytes")
-	}
-	// A file of one chunk: the leaf is the top of its list.
-	if one.Hash() != oracleSHA([]byte{0x10}, be64(1), be64(5), firstLeaf[:]) {
-		t.Fatal("a file of one chunk is not hashed as the format says")
-	}
-	// A file of two chunks: the top is a fork over the two leaves.
-	secondLeaf := second.leaf().hash
-	top := oracleSHA([]byte{0x01}, firstLeaf[:], be64(5), be64(1), secondLeaf[:], be64(7), be64(1))
-	two := must[*FileList](t)(NewFileList([]ChunkRef{first, second}))
-	twoHash := two.Hash()
-	if two.Size() != 12 || twoHash != oracleSHA([]byte{0x10}, be64(2), be64(12), top[:]) {
-		t.Fatal("a file of two chunks is not hashed as the format says")
-	}
-	// An entry with extra data, and its leaf.
-	extra := must[ExtraData](t)(ExtraData{}.WithText("mode", "644"))
-	extra = must[ExtraData](t)(extra.With("a", []byte{0xff}))
-	named := must[Entry](t)(NewEntry("b.txt", two.Target(), extra))
-	extraBytes := joined([]byte{0, 2}, []byte{0, 1, 'a', 0, 1, 0xff}, []byte{0, 4, 'm', 'o', 'd', 'e', 0, 3, '6', '4', '4'})
-	namedBytes := entryBytes(1, 12, twoHash, "b.txt", extraBytes)
-	if !bytes.Equal(named.appendTo(nil), namedBytes) || named.EncodedLen() != len(namedBytes) {
-		t.Fatal("an entry is not written as the format says")
-	}
-	namedLeaf := oracleSHA([]byte{0x02}, namedBytes)
-	if leafOfNamed, _ := named.leafWith(nil); leafOfNamed != (node{hash: namedLeaf, size: 12}) {
-		t.Fatal("an entry's leaf is not the hash of its mark and its bytes")
-	}
-	// A folder of an empty folder and that file.
-	empty := must[*FolderList](t)(NewFolderList(nil))
-	emptyHash := empty.Hash()
-	if emptyHash != oracleSHA([]byte{0x11}, be64(0), be64(0), make([]byte, 32)) {
-		t.Fatal("the empty folder is not hashed as the format says")
-	}
-	inner := plainEntry(t, "a", empty.Target())
-	innerBytes := entryBytes(2, 0, emptyHash, "a", noExtra)
-	innerLeaf := oracleSHA([]byte{0x02}, innerBytes)
-	both := must[*FolderList](t)(NewFolderList([]Entry{inner, named}))
-	if !bytes.Equal(both.Encode(), joined(innerBytes, namedBytes)) || both.EncodedLen() != uint64(len(innerBytes)+len(namedBytes)) {
-		t.Fatal("a folder's list is not its entries' bytes, one after another")
-	}
-	folderTop := oracleSHA([]byte{0x03}, innerLeaf[:], be64(0), be64(1), namedLeaf[:], be64(12), be64(1), []byte("b.txt"))
-	bothHash := both.Hash()
-	if bothHash != oracleSHA([]byte{0x11}, be64(2), be64(12), folderTop[:]) {
-		t.Fatal("a folder of two entries is not hashed as the format says")
-	}
-	// The record, and the root.
-	totals := Totals{Chunks: 2, ChunkBytes: 12, ListBytes: 72 + both.EncodedLen()}
-	record := must[*Record](t)(NewRecord(both.Target(), totals, must[Chunking](t)(FixedChunking(5)), ExtraData{}))
-	recordBytes := joined([]byte{0x20, 2}, be64(12), bothHash[:], be64(2), be64(12), be64(totals.ListBytes),
-		[]byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 7}, []byte("fixed-5"))
-	if !bytes.Equal(record.Encode(), recordBytes) || record.Root().Hash() != HashOf(recordBytes) {
-		t.Fatal("a record is not written as the format says, or its root is not its hash")
-	}
-	read := must[*Record](t)(DecodeRecord(recordBytes))
-	if !bytes.Equal(read.Encode(), recordBytes) || read.Top() != both.Target() || read.Totals() != totals || read.Chunking() != record.Chunking() {
-		t.Fatal("a record does not read back")
+	for _, alg := range bothAlgs {
+		// A file's list item, and its leaf.
+		first, second := chunkOfAlg(alg, 1, 5), chunkOfAlg(alg, 2, 7)
+		item := joined(first.Hash.Bytes(), be32(5))
+		one := must[*FileList](t)(NewFileList(alg, []ChunkRef{first}))
+		if !bytes.Equal(one.Encode(), item) {
+			t.Fatalf("%s: a file's list of one item is not that item's bytes", alg)
+		}
+		firstLeaf := oracleDigest(alg, []byte{0x00}, item)
+		if first.Leaf() != (Node{Hash: firstLeaf, Size: 5}) {
+			t.Fatalf("%s: an item's leaf is not the hash of its mark and its bytes", alg)
+		}
+		// A file of one chunk: the leaf is the top of its list.
+		if one.Hash() != oracleDigest(alg, []byte{0x10}, be64(1), be64(5), firstLeaf.Bytes()) {
+			t.Fatalf("%s: a file of one chunk is not hashed as the format says", alg)
+		}
+		// A file of two chunks: the top is a fork over the two leaves.
+		secondLeaf := second.Leaf().Hash
+		top := oracleDigest(alg, []byte{0x01}, firstLeaf.Bytes(), be64(5), be64(1), secondLeaf.Bytes(), be64(7), be64(1))
+		two := must[*FileList](t)(NewFileList(alg, []ChunkRef{first, second}))
+		twoHash := two.Hash()
+		if two.Size() != 12 || twoHash != oracleDigest(alg, []byte{0x10}, be64(2), be64(12), top.Bytes()) {
+			t.Fatalf("%s: a file of two chunks is not hashed as the format says", alg)
+		}
+		// An entry with extra data, and its leaf.
+		extra := must[ExtraData](t)(ExtraData{}.WithText("mode", "644"))
+		extra = must[ExtraData](t)(extra.With("a", []byte{0xff}))
+		named := must[Entry](t)(NewEntry("b.txt", two.Target(), extra))
+		extraBytes := joined([]byte{0, 2}, []byte{0, 1, 'a', 0, 1, 0xff}, []byte{0, 4, 'm', 'o', 'd', 'e', 0, 3, '6', '4', '4'})
+		namedBytes := entryBytes(1, 12, twoHash, "b.txt", extraBytes)
+		if !bytes.Equal(named.appendTo(nil), namedBytes) || named.EncodedLen() != len(namedBytes) {
+			t.Fatalf("%s: an entry is not written as the format says", alg)
+		}
+		namedLeaf := oracleDigest(alg, []byte{0x02}, namedBytes)
+		if named.Leaf() != (Node{Hash: namedLeaf, Size: 12}) {
+			t.Fatalf("%s: an entry's leaf is not the hash of its mark and its bytes", alg)
+		}
+		// A folder of an empty folder and that file.
+		empty := must[*FolderList](t)(NewFolderList(alg, nil))
+		emptyHash := empty.Hash()
+		if emptyHash != oracleDigest(alg, []byte{0x11}, be64(0), be64(0), make([]byte, alg.DigestLen())) {
+			t.Fatalf("%s: the empty folder is not hashed as the format says", alg)
+		}
+		inner := plainEntry(t, "a", empty.Target())
+		innerBytes := entryBytes(2, 0, emptyHash, "a", noExtra)
+		innerLeaf := oracleDigest(alg, []byte{0x02}, innerBytes)
+		both := must[*FolderList](t)(NewFolderList(alg, []Entry{inner, named}))
+		if !bytes.Equal(both.Encode(), joined(innerBytes, namedBytes)) || both.EncodedLen() != uint64(len(innerBytes)+len(namedBytes)) {
+			t.Fatalf("%s: a folder's list is not its entries' bytes, one after another", alg)
+		}
+		folderTop := oracleDigest(alg, []byte{0x03}, innerLeaf.Bytes(), be64(0), be64(1), namedLeaf.Bytes(), be64(12), be64(1), []byte("b.txt"))
+		bothHash := both.Hash()
+		if bothHash != oracleDigest(alg, []byte{0x11}, be64(2), be64(12), folderTop.Bytes()) {
+			t.Fatalf("%s: a folder of two entries is not hashed as the format says", alg)
+		}
+		// The record, and the root.
+		totals := Totals{Chunks: 2, ChunkBytes: 12, ListBytes: 2*uint64(alg.ListItemBytes()) + both.EncodedLen()}
+		record := must[*Record](t)(NewRecord(both.Target(), totals, must[Chunking](t)(FixedChunking(5)), ExtraData{}))
+		recordBytes := joined([]byte{0x20, alg.Code(), 2}, be64(12), bothHash.Bytes(), be64(2), be64(12), be64(totals.ListBytes),
+			[]byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 7}, []byte("fixed-5"))
+		if !bytes.Equal(record.Encode(), recordBytes) || record.Root().Hash() != HashOf(alg, recordBytes) || record.Alg() != alg {
+			t.Fatalf("%s: a record is not written as the format says, or its root is not its hash", alg)
+		}
+		read := must[*Record](t)(DecodeRecord(recordBytes))
+		if !bytes.Equal(read.Encode(), recordBytes) || read.Top() != both.Target() || read.Totals() != totals || read.Chunking() != record.Chunking() || read.Alg() != alg {
+			t.Fatalf("%s: a record does not read back", alg)
+		}
 	}
 }
 
 func TestTheSameThingHasTheSameHashWhereverItIs(t *testing.T) {
 	// A file's hash covers its chunks, and nothing about where it sits.
-	list := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 5), chunkOf(2, 7), chunkOf(1, 5)}))
-	here := must[*FolderList](t)(NewFolderList([]Entry{plainEntry(t, "a.bin", list.Target())}))
-	there := must[*FolderList](t)(NewFolderList([]Entry{plainEntry(t, "other", smallFile(t, 9)), plainEntry(t, "renamed.bin", list.Target())}))
+	list := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 5), chunkOf(2, 7), chunkOf(1, 5)}))
+	here := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "a.bin", list.Target())}))
+	there := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "other", smallFile(t, 9)), plainEntry(t, "renamed.bin", list.Target())}))
 	if here.Entries()[0].Hash() != there.Entries()[1].Hash() || here.Hash() == there.Hash() {
 		t.Fatal("a file under another name, in another folder, is another file")
 	}
 	// A folder's hash covers its entries, and no name for itself.
-	outer := must[*FolderList](t)(NewFolderList([]Entry{plainEntry(t, "one", here.Target()), plainEntry(t, "two", here.Target())}))
+	outer := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "one", here.Target()), plainEntry(t, "two", here.Target())}))
 	if outer.Entries()[0].Hash() != outer.Entries()[1].Hash() || outer.Size() != 2*here.Size() {
 		t.Fatal("a folder under two names is two folders")
 	}
-	// Every empty file is one file, and it is not the empty folder.
-	emptyFile := must[*FileList](t)(NewFileList(nil))
-	readEmpty := must[*FileList](t)(DecodeFileList(nil))
-	if emptyFile.Hash() != FileHash(0, 0, Hash{}) || readEmpty.Hash() != emptyFile.Hash() || readEmpty.Count() != 0 || emptyFile.Size() != 0 {
-		t.Fatal("the empty file is not one file")
-	}
-	emptyFolder := must[*FolderList](t)(DecodeFolderList(nil))
-	if emptyFolder.Hash() != FolderHash(0, 0, Hash{}) || emptyFolder.Hash() == emptyFile.Hash() {
-		t.Fatal("the empty folder is the empty file")
+	// Every empty file is one file (per algorithm), and it is not the empty folder.
+	for _, alg := range bothAlgs {
+		emptyFile := must[*FileList](t)(NewFileList(alg, nil))
+		readEmpty := must[*FileList](t)(DecodeFileList(alg, nil))
+		if emptyFile.Hash() != FileHash(0, 0, ZeroHash(alg)) || readEmpty.Hash() != emptyFile.Hash() || readEmpty.Count() != 0 || emptyFile.Size() != 0 {
+			t.Fatalf("%s: the empty file is not one file", alg)
+		}
+		emptyFolder := must[*FolderList](t)(DecodeFolderList(alg, nil))
+		if emptyFolder.Hash() != FolderHash(0, 0, ZeroHash(alg)) || emptyFolder.Hash() == emptyFile.Hash() {
+			t.Fatalf("%s: the empty folder is the empty file", alg)
+		}
 	}
 	// The chunks' order, their number and their lengths are all covered.
-	otherOrder := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(2, 7), chunkOf(1, 5), chunkOf(1, 5)}))
-	oneLess := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 5), chunkOf(2, 7)}))
-	otherLength := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 5), chunkOf(2, 6), chunkOf(1, 6)}))
+	otherOrder := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(2, 7), chunkOf(1, 5), chunkOf(1, 5)}))
+	oneLess := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 5), chunkOf(2, 7)}))
+	otherLength := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 5), chunkOf(2, 6), chunkOf(1, 6)}))
 	if otherLength.Size() != list.Size() {
 		t.Fatal(otherLength.Size())
 	}
@@ -164,7 +182,7 @@ func TestTheSameThingHasTheSameHashWhereverItIs(t *testing.T) {
 	}
 	// A list keeps its own copy of what it was made from.
 	items := []ChunkRef{chunkOf(1, 5), chunkOf(2, 7)}
-	kept := must[*FileList](t)(NewFileList(items))
+	kept := must[*FileList](t)(NewFileList(HashAlgSHA256, items))
 	items[0] = chunkOf(9, 9)
 	if kept.Hash() != oneLess.Hash() || !bytes.Equal(kept.Encode(), oneLess.Encode()) {
 		t.Fatal("a list changed with the slice it was made from")
@@ -174,7 +192,7 @@ func TestTheSameThingHasTheSameHashWhereverItIs(t *testing.T) {
 func TestAnEntryDiffersWithItsNameKindSizeHashAndExtraData(t *testing.T) {
 	target := smallFile(t, 1)
 	of := func(entry Entry) Hash {
-		return must[*FolderList](t)(NewFolderList([]Entry{entry})).Hash()
+		return must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{entry})).Hash()
 	}
 	base := of(plainEntry(t, "a", target))
 	others := map[string]Hash{
@@ -197,9 +215,26 @@ func TestAnEntryDiffersWithItsNameKindSizeHashAndExtraData(t *testing.T) {
 			t.Fatalf("an entry of kind %d was made", kind)
 		}
 	}
+	// An entry whose target has no valid hash algorithm is refused.
+	if _, err := NewEntry("a", Target{Kind: KindFile, Size: 1}, ExtraData{}); err == nil {
+		t.Fatal("an entry with zero hash algorithm was made")
+	}
 	// The zero value is not an entry, and no folder holds it.
-	if _, err := NewFolderList([]Entry{{}}); err == nil {
+	if _, err := NewFolderList(HashAlgSHA256, []Entry{{}}); err == nil {
 		t.Fatal("a folder was made of an entry that was never made")
+	}
+	// Cross-algorithm entries and items are refused.
+	if _, err := NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "a", smallFileAlg(t, HashAlgSHA3_512, 1))}); err == nil {
+		t.Fatal("a SHA-256 folder accepted a SHA3-512 entry")
+	}
+	if _, err := NewFileList(HashAlgSHA256, []ChunkRef{chunkOfAlg(HashAlgSHA3_512, 1, 5)}); err == nil {
+		t.Fatal("a SHA-256 file accepted a SHA3-512 chunk")
+	}
+	if _, err := NewFileList(HashAlg(0x1e), nil); err == nil {
+		t.Fatal("NewFileList accepted unsupported algorithm")
+	}
+	if _, err := NewFolderList(HashAlg(0x13), nil); err == nil {
+		t.Fatal("NewFolderList accepted unsupported algorithm")
 	}
 }
 
@@ -222,16 +257,16 @@ func TestNamesAreHeldToTheRules(t *testing.T) {
 		t.Fatalf("a long name is told in %d bytes", len(told.Name))
 	}
 	// Names are compared as bytes: these are two names.
-	if _, err := NewFolderList([]Entry{plainEntry(t, "File", smallFile(t, 1)), plainEntry(t, "file", smallFile(t, 2))}); err != nil {
+	if _, err := NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "File", smallFile(t, 1)), plainEntry(t, "file", smallFile(t, 2))}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAFolderListIsSortedByItsNamesBytesWithNoNameTwice(t *testing.T) {
-	if _, err := NewFolderList([]Entry{plainEntry(t, "b", smallFile(t, 1)), plainEntry(t, "a", smallFile(t, 2))}); err == nil {
+	if _, err := NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "b", smallFile(t, 1)), plainEntry(t, "a", smallFile(t, 2))}); err == nil {
 		t.Fatal("a folder was made of entries out of order")
 	}
-	if _, err := NewFolderList([]Entry{plainEntry(t, "a", smallFile(t, 1)), plainEntry(t, "a", smallFile(t, 1))}); err == nil {
+	if _, err := NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "a", smallFile(t, 1)), plainEntry(t, "a", smallFile(t, 1))}); err == nil {
 		t.Fatal("a folder was made with a name twice")
 	}
 	// Bytes, not letters: "Z" sorts before "a", and "a" before "a0".
@@ -244,14 +279,14 @@ func TestAFolderListIsSortedByItsNamesBytesWithNoNameTwice(t *testing.T) {
 			t.Fatalf("%q was found", name)
 		}
 	}
-	if _, err := DecodeFolderList(joined(list.Encode(), folderNamed(t, "B").Encode())); err == nil {
+	if _, err := DecodeFolderList(HashAlgSHA256, joined(list.Encode(), folderNamed(t, "B").Encode())); err == nil {
 		t.Fatal("a list out of order was read")
 	}
-	if _, err := DecodeFolderList(joined(folderNamed(t, "a").Encode(), folderNamed(t, "a").Encode())); err == nil {
+	if _, err := DecodeFolderList(HashAlgSHA256, joined(folderNamed(t, "a").Encode(), folderNamed(t, "a").Encode())); err == nil {
 		t.Fatal("a list with a name twice was read")
 	}
 	// What is read is what was written.
-	read := must[*FolderList](t)(DecodeFolderList(list.Encode()))
+	read := must[*FolderList](t)(DecodeFolderList(HashAlgSHA256, list.Encode()))
 	if read.Hash() != list.Hash() || read.Size() != list.Size() || read.Count() != 4 || read.EncodedLen() != list.EncodedLen() || !bytes.Equal(read.Encode(), list.Encode()) {
 		t.Fatal("a folder's list does not read back")
 	}
@@ -351,151 +386,167 @@ func TestExtraDataIsHeldToItsLimitsAndReadInOneWayOnly(t *testing.T) {
 }
 
 func TestListsAreReadStrictly(t *testing.T) {
-	hash := HashOf([]byte("x"))
-	// A file's list: whole items, and chunks of 1 byte to 8 MiB.
-	item := func(length uint32) []byte { return joined(hash[:], be32(length)) }
-	for what, content := range map[string][]byte{
-		"a chunk of 1 byte": item(1),
-		"a chunk of 8 MiB":  item(MaxChunkBytes),
-		"two chunks":        joined(item(1), item(2)),
-	} {
-		_, err := DecodeFileList(content)
-		takes(t, what, err)
-		_, err = DecodeOpenFile(content)
-		takes(t, what, err)
+	for _, alg := range bothAlgs {
+		hash := HashOf(alg, []byte("x"))
+		// A file's list: whole items, and chunks of 1 byte to 8 MiB.
+		item := func(length uint32) []byte { return joined(hash.Bytes(), be32(length)) }
+		for what, content := range map[string][]byte{
+			"a chunk of 1 byte": item(1),
+			"a chunk of 8 MiB":  item(MaxChunkBytes),
+			"two chunks":        joined(item(1), item(2)),
+		} {
+			_, err := DecodeFileList(alg, content)
+			takes(t, fmt.Sprintf("%s %s", alg, what), err)
+			_, err = DecodeOpenFile(alg, content)
+			takes(t, fmt.Sprintf("%s %s", alg, what), err)
+		}
+		for what, content := range map[string][]byte{
+			"a chunk of no bytes":          item(0),
+			"a chunk of more than 8 MiB":   item(MaxChunkBytes + 1),
+			"an item cut short":            item(1)[:alg.ListItemBytes()-1],
+			"a byte after the last item":   joined(item(1), []byte{0}),
+			"a chunk of the widest length": item(math.MaxUint32),
+		} {
+			_, err := DecodeFileList(alg, content)
+			refuses(t, fmt.Sprintf("%s %s", alg, what), err)
+			_, err = DecodeOpenFile(alg, content)
+			refuses(t, fmt.Sprintf("%s %s", alg, what), err)
+		}
+		if _, err := ChunkRefOf(alg, nil); err == nil {
+			t.Fatalf("%s: a chunk of no bytes was made", alg)
+		}
+		if _, err := ChunkRefOf(alg, make([]byte, MaxChunkBytes+1)); err == nil {
+			t.Fatalf("%s: a chunk of more than 8 MiB was made", alg)
+		}
+		if whole, err := ChunkRefOf(alg, make([]byte, MaxChunkBytes)); err != nil || whole.Length != MaxChunkBytes {
+			t.Fatalf("%s: a chunk of 8 MiB was not made", alg)
+		}
+		if made := must[ChunkRef](t)(ChunkRefOf(alg, []byte("x"))); made != (ChunkRef{Hash: hash, Length: 1}) || !made.Matches([]byte("x")) || made.Matches([]byte("y")) || made.Matches([]byte("xx")) {
+			t.Fatalf("%s: a chunk's item is not its hash and its length", alg)
+		}
+		if _, err := NewFileList(alg, []ChunkRef{{Hash: hash, Length: 0}}); err == nil {
+			t.Fatalf("%s: a file was made with a chunk of no bytes", alg)
+		}
+		// A folder's list: every entry whole, of a known kind, validly named.
+		for _, kind := range []byte{1, 2} {
+			_, err := DecodeFolderList(alg, entryBytes(kind, 3, hash, "a", noExtra))
+			takes(t, fmt.Sprintf("%s an entry of kind %d", alg, kind), err)
+		}
+		for _, kind := range []byte{0, 3, 0x10, 0xff} {
+			_, err := DecodeFolderList(alg, entryBytes(kind, 3, hash, "a", noExtra))
+			refuses(t, fmt.Sprintf("%s an entry of kind %d", alg, kind), err)
+		}
+		for _, name := range []string{"", ".", "..", "a/b", "a\x00", "\xff\xfe", strings.Repeat("x", 256)} {
+			_, err := DecodeFolderList(alg, entryBytes(1, 3, hash, name, noExtra))
+			refuses(t, fmt.Sprintf("%s an entry named %q", alg, name), err)
+			_, err = DecodeOpenFolder(alg, entryBytes(1, 3, hash, name, noExtra))
+			refuses(t, fmt.Sprintf("%s an entry named %q, in a list that is kept open", alg, name), err)
+		}
+		whole := entryBytes(1, 3, hash, "a", noExtra)
+		for cut := 1; cut < len(whole); cut++ {
+			_, err := DecodeFolderList(alg, whole[:cut])
+			refuses(t, fmt.Sprintf("%s an entry cut at %d", alg, cut), err)
+		}
+		_, err := DecodeFolderList(alg, joined(whole, []byte{0}))
+		refuses(t, fmt.Sprintf("%s a byte after the last entry", alg), err)
+		// A list's sizes are added up, and a sum that does not fit is refused.
+		huge := joined(entryBytes(1, math.MaxUint64, hash, "a", noExtra), entryBytes(1, 1, hash, "b", noExtra))
+		if _, err := DecodeFolderList(alg, huge); !errors.Is(err, ErrSizeOverflow) {
+			t.Fatalf("%s sizes that do not fit: %v", alg, err)
+		}
+		if _, err := DecodeOpenFolder(alg, huge); !errors.Is(err, ErrSizeOverflow) {
+			t.Fatalf("%s sizes that do not fit, in a list that is kept open: %v", alg, err)
+		}
 	}
-	for what, content := range map[string][]byte{
-		"a chunk of no bytes":          item(0),
-		"a chunk of more than 8 MiB":   item(MaxChunkBytes + 1),
-		"an item cut short":            item(1)[:35],
-		"a byte after the last item":   joined(item(1), []byte{0}),
-		"a chunk of the widest length": item(math.MaxUint32),
-	} {
-		_, err := DecodeFileList(content)
-		refuses(t, what, err)
-		_, err = DecodeOpenFile(content)
-		refuses(t, what, err)
-	}
-	if _, err := ChunkRefOf(nil); err == nil {
-		t.Fatal("a chunk of no bytes was made")
-	}
-	if _, err := ChunkRefOf(make([]byte, MaxChunkBytes+1)); err == nil {
-		t.Fatal("a chunk of more than 8 MiB was made")
-	}
-	if whole, err := ChunkRefOf(make([]byte, MaxChunkBytes)); err != nil || whole.Length != MaxChunkBytes {
-		t.Fatal("a chunk of 8 MiB was not made")
-	}
-	if made := must[ChunkRef](t)(ChunkRefOf([]byte("x"))); made != (ChunkRef{Hash: hash, Length: 1}) || !made.Matches([]byte("x")) || made.Matches([]byte("y")) || made.Matches([]byte("xx")) {
-		t.Fatal("a chunk's item is not its hash and its length")
-	}
-	if _, err := NewFileList([]ChunkRef{{Hash: hash, Length: 0}}); err == nil {
-		t.Fatal("a file was made with a chunk of no bytes")
-	}
-	// A folder's list: every entry whole, of a known kind, validly named.
-	for _, kind := range []byte{1, 2} {
-		_, err := DecodeFolderList(entryBytes(kind, 3, hash, "a", noExtra))
-		takes(t, fmt.Sprintf("an entry of kind %d", kind), err)
-	}
-	for _, kind := range []byte{0, 3, 0x10, 0xff} {
-		_, err := DecodeFolderList(entryBytes(kind, 3, hash, "a", noExtra))
-		refuses(t, fmt.Sprintf("an entry of kind %d", kind), err)
-	}
-	for _, name := range []string{"", ".", "..", "a/b", "a\x00", "\xff\xfe", strings.Repeat("x", 256)} {
-		_, err := DecodeFolderList(entryBytes(1, 3, hash, name, noExtra))
-		refuses(t, fmt.Sprintf("an entry named %q", name), err)
-		_, err = DecodeOpenFolder(entryBytes(1, 3, hash, name, noExtra))
-		refuses(t, fmt.Sprintf("an entry named %q, in a list that is kept open", name), err)
-	}
-	whole := entryBytes(1, 3, hash, "a", noExtra)
-	for cut := 1; cut < len(whole); cut++ {
-		_, err := DecodeFolderList(whole[:cut])
-		refuses(t, fmt.Sprintf("an entry cut at %d", cut), err)
-	}
-	_, err := DecodeFolderList(joined(whole, []byte{0}))
-	refuses(t, "a byte after the last entry", err)
-	// A list's sizes are added up, and a sum that does not fit is refused.
-	huge := joined(entryBytes(1, math.MaxUint64, hash, "a", noExtra), entryBytes(1, 1, hash, "b", noExtra))
-	if _, err := DecodeFolderList(huge); !errors.Is(err, ErrSizeOverflow) {
-		t.Fatalf("sizes that do not fit: %v", err)
-	}
-	if _, err := DecodeOpenFolder(huge); !errors.Is(err, ErrSizeOverflow) {
-		t.Fatalf("sizes that do not fit, in a list that is kept open: %v", err)
+	if _, err := ChunkRefOf(HashAlg(0x13), []byte("x")); err == nil {
+		t.Fatal("ChunkRefOf accepted unsupported algorithm")
 	}
 }
 
 func TestARecordIsReadStrictly(t *testing.T) {
-	top := folderNamed(t, "a", "b").Target()
-	totals := Totals{Chunks: 2, ChunkBytes: 3, ListBytes: 200}
-	extra := must[ExtraData](t)(ExtraData{}.WithText(ChunkingKey, "a caller cannot set this"))
-	extra = must[ExtraData](t)(extra.WithText(TimestampKey, "2026-11-12T00:00:00Z"))
-	record := must[*Record](t)(NewRecord(top, totals, FastCDCV1, extra))
-	if tag, _ := record.Extra().Text(ChunkingKey); tag != "fastcdc-v1" || record.Chunking() != FastCDCV1 || record.Top() != top || record.Totals() != totals {
-		t.Fatalf("the record says %q", tag)
+	for _, alg := range bothAlgs {
+		top := folderNamedAlg(t, alg, "a", "b").Target()
+		itemBytes := uint64(alg.ListItemBytes())
+		totals := Totals{Chunks: 2, ChunkBytes: 3, ListBytes: 300}
+		extra := must[ExtraData](t)(ExtraData{}.WithText(ChunkingKey, "a caller cannot set this"))
+		extra = must[ExtraData](t)(extra.WithText(TimestampKey, "2026-11-12T00:00:00Z"))
+		record := must[*Record](t)(NewRecord(top, totals, FastCDCV1, extra))
+		if tag, _ := record.Extra().Text(ChunkingKey); tag != "fastcdc-v1" || record.Chunking() != FastCDCV1 || record.Top() != top || record.Totals() != totals || record.Alg() != alg {
+			t.Fatalf("%s: the record says %q", alg, tag)
+		}
+		encoded := record.Encode()
+		read := must[*Record](t)(DecodeRecord(encoded))
+		if !bytes.Equal(read.Encode(), encoded) || read.Top() != top || read.Totals() != totals || read.Chunking() != FastCDCV1 || !read.Extra().Equal(record.Extra()) || read.Alg() != alg {
+			t.Fatalf("%s: a record does not read back", alg)
+		}
+		if record.Root() != RootOfRecord(alg, encoded) || len(encoded) > alg.MaxRecordBytes() || len(encoded) > MaxRecordBytes {
+			t.Fatalf("%s: a record's root is not the hash of its bytes", alg)
+		}
+		for cut := range len(encoded) {
+			_, err := DecodeRecord(encoded[:cut])
+			refuses(t, fmt.Sprintf("%s a record cut at %d", alg, cut), err)
+		}
+		_, err := DecodeRecord(joined(encoded, []byte{0}))
+		refuses(t, fmt.Sprintf("%s a byte after a record", alg), err)
+		changed := func(at int, value byte) []byte {
+			out := slices.Clone(encoded)
+			out[at] = value
+			return out
+		}
+		_, err = DecodeRecord(changed(0, 0x21))
+		refuses(t, fmt.Sprintf("%s a record under another mark", alg), err)
+		for _, badAlg := range []byte{0x00, 0x11, 0x13, 0x16, 0x1e, 0xff} {
+			_, err = DecodeRecord(changed(1, badAlg))
+			refuses(t, fmt.Sprintf("%s a record with alg %#x", alg, badAlg), err)
+		}
+		for _, kind := range []byte{0, 3, 0xff} {
+			_, err = DecodeRecord(changed(2, kind))
+			refuses(t, fmt.Sprintf("%s a record of kind %d", alg, kind), err)
+		}
+		fixedLen := alg.RecordFixedBytes()
+		// A record that does not say how its tree was chunked is no record.
+		_, err = DecodeRecord(joined(encoded[:fixedLen], noExtra))
+		refuses(t, fmt.Sprintf("%s a record that does not say how its tree was chunked", alg), err)
+		_, err = DecodeRecord(joined(encoded[:fixedLen], []byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 8}, []byte("fixed-2m")))
+		refuses(t, fmt.Sprintf("%s a record that names a way of chunking nobody knows", alg), err)
+		_, err = DecodeRecord(joined(encoded[:fixedLen], []byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 2}, []byte{0xff, 0xfe}))
+		refuses(t, fmt.Sprintf("%s a record whose way of chunking is not text", alg), err)
+		// Totals that no tree can have, made and read.
+		for what, bad := range map[string]Totals{
+			"more chunks than chunk bytes":                {3, 2, 300},
+			"more chunk bytes than the tree holds":        {1, top.Size + 1, 300},
+			"lists too short to name the chunks":          {2, 3, 2*itemBytes - 1},
+			"bytes without chunks":                        {0, 1, 0},
+			"more chunks than any list of lists can name": {math.MaxUint64, math.MaxUint64, math.MaxUint64},
+		} {
+			_, err := NewRecord(top, bad, FastCDCV1, ExtraData{})
+			refuses(t, fmt.Sprintf("%s %s", alg, what), err)
+			written := oracleRecordBytes(2, top.Size, top.Hash, [3]uint64{bad.Chunks, bad.ChunkBytes, bad.ListBytes}, oracleChunkingTag("fastcdc-v1"))
+			_, err = DecodeRecord(written)
+			refuses(t, fmt.Sprintf("%s %s, in a record that is read", alg, what), err)
+		}
+		// The same record with totals that a tree can have is read.
+		good := oracleRecordBytes(2, top.Size, top.Hash, [3]uint64{2, 3, 300}, oracleChunkingTag("fastcdc-v1"))
+		takes(t, fmt.Sprintf("%s a record written by hand", alg), func() error { _, err := DecodeRecord(good); return err }())
+		// A file on top has no folders' lists: its lists are whole items.
+		fileTop := must[*FileList](t)(NewFileList(alg, []ChunkRef{chunkOfAlg(alg, 1, 5)})).Target()
+		_, err = NewRecord(fileTop, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: itemBytes + 1}, FastCDCV1, ExtraData{})
+		refuses(t, fmt.Sprintf("%s a file's lists that are not whole items", alg), err)
+		_, err = NewRecord(fileTop, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: itemBytes}, FastCDCV1, ExtraData{})
+		takes(t, fmt.Sprintf("%s a file of one chunk", alg), err)
+		// One chunk holds 8 MiB at most.
+		bigTop := Target{Kind: KindFile, Hash: fileTop.Hash, Size: MaxChunkBytes + 1}
+		_, err = NewRecord(bigTop, Totals{Chunks: 1, ChunkBytes: MaxChunkBytes + 1, ListBytes: itemBytes}, FastCDCV1, ExtraData{})
+		refuses(t, fmt.Sprintf("%s one chunk of more than 8 MiB", alg), err)
+		_, err = NewRecord(bigTop, Totals{Chunks: 2, ChunkBytes: MaxChunkBytes + 1, ListBytes: 2 * itemBytes}, FastCDCV1, ExtraData{})
+		takes(t, fmt.Sprintf("%s two chunks of more than 8 MiB together", alg), err)
+		// A record is neither a file's nor a folder's when its top is neither.
+		_, err = NewRecord(Target{Kind: 3, Hash: top.Hash, Size: top.Size}, totals, FastCDCV1, ExtraData{})
+		refuses(t, fmt.Sprintf("%s a record of a top that is neither a file nor a folder", alg), err)
 	}
-	encoded := record.Encode()
-	read := must[*Record](t)(DecodeRecord(encoded))
-	if !bytes.Equal(read.Encode(), encoded) || read.Top() != top || read.Totals() != totals || read.Chunking() != FastCDCV1 || !read.Extra().Equal(record.Extra()) {
-		t.Fatal("a record does not read back")
-	}
-	if record.Root() != RootOfRecord(encoded) || len(encoded) > MaxRecordBytes {
-		t.Fatal("a record's root is not the hash of its bytes")
-	}
-	for cut := range len(encoded) {
-		_, err := DecodeRecord(encoded[:cut])
-		refuses(t, fmt.Sprintf("a record cut at %d", cut), err)
-	}
-	_, err := DecodeRecord(joined(encoded, []byte{0}))
-	refuses(t, "a byte after a record", err)
-	changed := func(at int, value byte) []byte {
-		out := slices.Clone(encoded)
-		out[at] = value
-		return out
-	}
-	_, err = DecodeRecord(changed(0, 0x21))
-	refuses(t, "a record under another mark", err)
-	for _, kind := range []byte{0, 3, 0xff} {
-		_, err = DecodeRecord(changed(1, kind))
-		refuses(t, fmt.Sprintf("a record of kind %d", kind), err)
-	}
-	// A record that does not say how its tree was chunked is no record.
-	_, err = DecodeRecord(joined(encoded[:66], noExtra))
-	refuses(t, "a record that does not say how its tree was chunked", err)
-	_, err = DecodeRecord(joined(encoded[:66], []byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 8}, []byte("fixed-2m")))
-	refuses(t, "a record that names a way of chunking nobody knows", err)
-	_, err = DecodeRecord(joined(encoded[:66], []byte{0, 1, 0, 8}, []byte("chunking"), []byte{0, 2}, []byte{0xff, 0xfe}))
-	refuses(t, "a record whose way of chunking is not text", err)
-	// Totals that no tree can have, made and read.
-	for what, bad := range map[string]Totals{
-		"more chunks than chunk bytes":                {3, 2, 200},
-		"more chunk bytes than the tree holds":        {1, top.Size + 1, 200},
-		"lists too short to name the chunks":          {2, 3, 71},
-		"bytes without chunks":                        {0, 1, 0},
-		"more chunks than any list of lists can name": {math.MaxUint64, math.MaxUint64, math.MaxUint64},
-	} {
-		_, err := NewRecord(top, bad, FastCDCV1, ExtraData{})
-		refuses(t, what, err)
-		written := oracleRecordBytes(2, top.Size, top.Hash, [3]uint64{bad.Chunks, bad.ChunkBytes, bad.ListBytes}, oracleChunkingTag("fastcdc-v1"))
-		_, err = DecodeRecord(written)
-		refuses(t, what+", in a record that is read", err)
-	}
-	// The same record with totals that a tree can have is read.
-	good := oracleRecordBytes(2, top.Size, top.Hash, [3]uint64{2, 3, 200}, oracleChunkingTag("fastcdc-v1"))
-	takes(t, "a record written by hand", func() error { _, err := DecodeRecord(good); return err }())
-	// A file on top has no folders' lists: its lists are whole items.
-	fileTop := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 5)})).Target()
-	_, err = NewRecord(fileTop, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: 37}, FastCDCV1, ExtraData{})
-	refuses(t, "a file's lists that are not whole items", err)
-	_, err = NewRecord(fileTop, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: 36}, FastCDCV1, ExtraData{})
-	takes(t, "a file of one chunk", err)
-	// One chunk holds 8 MiB at most.
-	bigTop := Target{Kind: KindFile, Hash: fileTop.Hash, Size: MaxChunkBytes + 1}
-	_, err = NewRecord(bigTop, Totals{Chunks: 1, ChunkBytes: MaxChunkBytes + 1, ListBytes: 36}, FastCDCV1, ExtraData{})
-	refuses(t, "one chunk of more than 8 MiB", err)
-	_, err = NewRecord(bigTop, Totals{Chunks: 2, ChunkBytes: MaxChunkBytes + 1, ListBytes: 72}, FastCDCV1, ExtraData{})
-	takes(t, "two chunks of more than 8 MiB together", err)
-	// A record is neither a file's nor a folder's when its top is neither.
-	_, err = NewRecord(Target{Kind: 3, Hash: top.Hash, Size: top.Size}, totals, FastCDCV1, ExtraData{})
-	refuses(t, "a record of a top that is neither a file nor a folder", err)
+	// A record whose top has no valid algorithm is refused.
+	_, err := NewRecord(Target{Kind: KindFile, Size: 0}, Totals{}, FastCDCV1, ExtraData{})
+	refuses(t, "a record with zero hash algorithm", err)
 }
 
 func TestAWayOfChunkingHasOneSpellingAndHoldsChunksToItsLengths(t *testing.T) {
@@ -604,147 +655,160 @@ func TestAFilesSizeBoundsHowManyChunksItCanHave(t *testing.T) {
 			t.Fatalf("%d bytes in chunks of 4 are %d chunks, and the bounds say %d to %d", size, chunks, fewest, most)
 		}
 	}
-	list := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 4), chunkOf(2, 4), chunkOf(3, 3)}))
+	list := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 4), chunkOf(2, 4), chunkOf(3, 3)}))
 	takes(t, "chunks of 4, 4 and 3 as cut at 4", list.CheckChunking(fixed))
 	refuses(t, "chunks of 4, 4 and 3 as cut at 5", list.CheckChunking(must[Chunking](t)(FixedChunking(5))))
 	refuses(t, "chunks of 4, 4 and 3 as cut by content", list.CheckChunking(content))
-	shortInTheMiddle := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 4), chunkOf(2, 3), chunkOf(3, 4)}))
+	shortInTheMiddle := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 4), chunkOf(2, 3), chunkOf(3, 4)}))
 	refuses(t, "a short chunk in the middle", shortInTheMiddle.CheckChunking(fixed))
-	shortAtTheStart := must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 3), chunkOf(2, 4)}))
+	shortAtTheStart := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 3), chunkOf(2, 4)}))
 	refuses(t, "a short chunk at the start", shortAtTheStart.CheckChunking(fixed))
-	takes(t, "the empty file", must[*FileList](t)(NewFileList(nil)).CheckChunking(content))
-	takes(t, "the empty file, cut at 4", must[*FileList](t)(NewFileList(nil)).CheckChunking(fixed))
+	takes(t, "the empty file", must[*FileList](t)(NewFileList(HashAlgSHA256, nil)).CheckChunking(content))
+	takes(t, "the empty file, cut at 4", must[*FileList](t)(NewFileList(HashAlgSHA256, nil)).CheckChunking(fixed))
 }
 
 // most0 is the most bytes a chunk holds when a file is chunked by content.
 func most0() uint64 { return FastCDCMaxSize }
 
 func TestEveryBranchOfAFileChecksAndGivesTheByteItStartsAt(t *testing.T) {
-	for count := 1; count <= 17; count++ {
-		items := make([]ChunkRef, count)
-		for index := range items {
-			items[index] = chunkOf(byte(index), uint32(index%5)+1)
-		}
-		list := must[*FileList](t)(NewFileList(items))
-		open := must[*OpenFile](t)(NewOpenFile(list))
-		read := must[*OpenFile](t)(DecodeOpenFile(list.Encode()))
-		if read.List().Hash() != list.Hash() || open.List() != list {
-			t.Fatal("a list that is kept open is another list")
-		}
-		target := list.Target()
-		var before uint64
-		for start := range uint64(count) {
-			for end := start + 1; end <= uint64(count); end++ {
-				what := fmt.Sprintf("%d chunks, %d up to %d", count, start, end)
-				branch := must[*FileBranch](t)(open.Open(start, end))
-				encoded := branch.Encode()
-				if !bytes.Equal(encoded, must[*FileBranch](t)(list.Open(start, end)).Encode()) || !bytes.Equal(encoded, must[*FileBranch](t)(read.Open(start, end)).Encode()) {
-					t.Fatalf("%s: a list that is kept open shows another branch", what)
-				}
-				back := must[*FileBranch](t)(DecodeFileBranch(encoded))
-				if !bytes.Equal(back.Encode(), encoded) || back.Count() != uint64(count) || back.Start() != start {
-					t.Fatalf("%s: the branch does not read back", what)
-				}
-				if at, err := back.Check(target); err != nil || at != before {
-					t.Fatalf("%s: the branch starts at byte %d, and not %d (%v)", what, at, before, err)
-				}
-				if !slices.Equal(branch.Items(), items[start:end]) {
-					t.Fatalf("%s: the branch shows other chunks", what)
-				}
+	for _, alg := range bothAlgs {
+		for count := 1; count <= 17; count++ {
+			items := make([]ChunkRef, count)
+			for index := range items {
+				items[index] = chunkOfAlg(alg, byte(index), uint32(index%5)+1)
 			}
-			if at, found := open.StartOf(start); !found || at != before {
-				t.Fatalf("chunk %d of %d starts at %d", start, count, at)
+			list := must[*FileList](t)(NewFileList(alg, items))
+			open := must[*OpenFile](t)(NewOpenFile(list))
+			read := must[*OpenFile](t)(DecodeOpenFile(alg, list.Encode()))
+			if read.List().Hash() != list.Hash() || open.List() != list {
+				t.Fatalf("%s: a list that is kept open is another list", alg)
 			}
-			before += uint64(items[start].Length)
-		}
-		if at, found := open.StartOf(uint64(count)); !found || at != list.Size() || before != list.Size() {
-			t.Fatalf("the end of %d chunks is at %d", count, at)
-		}
-		if _, found := open.StartOf(uint64(count) + 1); found {
-			t.Fatal("a chunk after the end has a start")
+			target := list.Target()
+			var before uint64
+			for start := range uint64(count) {
+				for end := start + 1; end <= uint64(count); end++ {
+					what := fmt.Sprintf("%s %d chunks, %d up to %d", alg, count, start, end)
+					branch := must[*FileBranch](t)(open.Open(start, end))
+					encoded := branch.Encode()
+					if !bytes.Equal(encoded, must[*FileBranch](t)(list.Open(start, end)).Encode()) || !bytes.Equal(encoded, must[*FileBranch](t)(read.Open(start, end)).Encode()) {
+						t.Fatalf("%s: a list that is kept open shows another branch", what)
+					}
+					back := must[*FileBranch](t)(DecodeFileBranch(encoded))
+					if !bytes.Equal(back.Encode(), encoded) || back.Count() != uint64(count) || back.Start() != start || back.Alg() != alg {
+						t.Fatalf("%s: the branch does not read back", what)
+					}
+					if at, err := back.Check(target); err != nil || at != before {
+						t.Fatalf("%s: the branch starts at byte %d, and not %d (%v)", what, at, before, err)
+					}
+					if !slices.Equal(branch.Items(), items[start:end]) {
+						t.Fatalf("%s: the branch shows other chunks", what)
+					}
+				}
+				if at, found := open.StartOf(start); !found || at != before {
+					t.Fatalf("%s: chunk %d of %d starts at %d", alg, start, count, at)
+				}
+				before += uint64(items[start].Length)
+			}
+			if at, found := open.StartOf(uint64(count)); !found || at != list.Size() || before != list.Size() {
+				t.Fatalf("%s: the end of %d chunks is at %d", alg, count, at)
+			}
+			if _, found := open.StartOf(uint64(count) + 1); found {
+				t.Fatalf("%s: a chunk after the end has a start", alg)
+			}
 		}
 	}
 }
 
 func TestABranchOfAFileIsRefusedForAnyOtherFileCountOrPlace(t *testing.T) {
-	items := make([]ChunkRef, 9)
-	for index := range items {
-		items[index] = chunkOf(byte(index), 4)
-	}
-	list := must[*FileList](t)(NewFileList(items))
-	target := list.Target()
-	branch := must[*FileBranch](t)(list.Open(3, 5))
-	if at, err := branch.Check(target); err != nil || at != 12 {
-		t.Fatal(at, err)
-	}
-	// Another file, another size, and a folder.
-	if _, err := branch.Check(smallFile(t, 1)); !errors.Is(err, ErrSizeMismatch) {
-		t.Fatalf("another file: %v", err)
-	}
-	if _, err := branch.Check(Target{Kind: KindFile, Hash: HashOf([]byte("other")), Size: target.Size}); !errors.Is(err, ErrHashMismatch) {
-		t.Fatalf("another hash: %v", err)
-	}
-	if _, err := branch.Check(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size + 1}); !errors.Is(err, ErrSizeMismatch) {
-		t.Fatalf("another size: %v", err)
-	}
-	if _, err := branch.Check(Target{Kind: KindFolder, Hash: target.Hash, Size: target.Size}); err == nil {
-		t.Fatal("a branch of a file was taken for a folder")
-	}
-	// The same bytes with another count, another place, or one item less.
-	encoded := branch.Encode()
-	with := func(at int, value byte) error {
-		changed := slices.Clone(encoded)
-		changed[at] = value
-		branch, err := DecodeFileBranch(changed)
-		if err != nil {
+	for _, alg := range bothAlgs {
+		items := make([]ChunkRef, 9)
+		for index := range items {
+			items[index] = chunkOfAlg(alg, byte(index), 4)
+		}
+		list := must[*FileList](t)(NewFileList(alg, items))
+		target := list.Target()
+		branch := must[*FileBranch](t)(list.Open(3, 5))
+		if at, err := branch.Check(target); err != nil || at != 12 {
+			t.Fatal(at, err)
+		}
+		// Another file, another size, a folder, and another hash algorithm.
+		if _, err := branch.Check(smallFileAlg(t, alg, 1)); !errors.Is(err, ErrSizeMismatch) {
+			t.Fatalf("%s another file: %v", alg, err)
+		}
+		if _, err := branch.Check(Target{Kind: KindFile, Hash: HashOf(alg, []byte("other")), Size: target.Size}); !errors.Is(err, ErrHashMismatch) {
+			t.Fatalf("%s another hash: %v", alg, err)
+		}
+		if _, err := branch.Check(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size + 1}); !errors.Is(err, ErrSizeMismatch) {
+			t.Fatalf("%s another size: %v", alg, err)
+		}
+		if _, err := branch.Check(Target{Kind: KindFolder, Hash: target.Hash, Size: target.Size}); err == nil {
+			t.Fatalf("%s a branch of a file was taken for a folder", alg)
+		}
+		otherAlg := HashAlgSHA3_512
+		if alg == HashAlgSHA3_512 {
+			otherAlg = HashAlgSHA256
+		}
+		if _, err := branch.Check(Target{Kind: KindFile, Hash: ZeroHash(otherAlg), Size: target.Size}); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s branch checked against %s target: %v", alg, otherAlg, err)
+		}
+		// The same bytes with another count, another place, or one item less.
+		encoded := branch.Encode()
+		with := func(at int, value byte) error {
+			changed := slices.Clone(encoded)
+			changed[at] = value
+			branch, err := DecodeFileBranch(changed)
+			if err != nil {
+				return err
+			}
+			_, err = branch.Check(target)
 			return err
 		}
-		_, err = branch.Check(target)
-		return err
+		last := len(encoded) - 1
+		refuses(t, fmt.Sprintf("%s unknown alg", alg), with(0, 0x13))
+		refuses(t, fmt.Sprintf("%s the branch as of a file of 10 chunks", alg), with(8, 10))
+		refuses(t, fmt.Sprintf("%s the branch as of a file of 8 chunks", alg), with(8, 8))
+		refuses(t, fmt.Sprintf("%s the branch one place on", alg), with(16, 4))
+		refuses(t, fmt.Sprintf("%s the branch one place back", alg), with(16, 2))
+		refuses(t, fmt.Sprintf("%s the branch with one item less", alg), with(20, 1))
+		refuses(t, fmt.Sprintf("%s the branch with no items", alg), with(20, 0))
+		refuses(t, fmt.Sprintf("%s the branch with another chunk", alg), with(21, encoded[21]^1))
+		lenPos := 21 + alg.ListItemBytes() - 1
+		refuses(t, fmt.Sprintf("%s the branch with another length for a chunk", alg), with(lenPos, encoded[lenPos]^1))
+		refuses(t, fmt.Sprintf("%s the branch with another size for a carried node", alg), with(last, encoded[last]^1))
+		takes(t, fmt.Sprintf("%s the branch as it is", alg), with(8, 9))
+		// Every single byte of it counts.
+		for at := range encoded {
+			refuses(t, fmt.Sprintf("%s the branch with byte %d changed", alg, at), with(at, encoded[at]^0x80))
+		}
+		for cut := range len(encoded) {
+			_, err := DecodeFileBranch(encoded[:cut])
+			refuses(t, fmt.Sprintf("%s a branch cut at %d", alg, cut), err)
+		}
+		_, err := DecodeFileBranch(joined(encoded, []byte{0}))
+		refuses(t, fmt.Sprintf("%s a byte after a branch", alg), err)
+		// The chunks' lengths are held to the way of chunking, when one is given.
+		if _, err := branch.CheckWithChunking(target, must[Chunking](t)(FixedChunking(4))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := branch.CheckWithChunking(target, must[Chunking](t)(FixedChunking(5))); err == nil {
+			t.Fatalf("%s: chunks of 4 were taken as cut at 5", alg)
+		}
+		if _, err := branch.CheckWithChunking(target, FastCDCV1); err == nil {
+			t.Fatalf("%s: chunks of 4 were taken as cut by content", alg)
+		}
+		// A branch that claims more carried nodes than any list needs.
+		crowded := joined(encoded[:21+2*alg.ListItemBytes()], be16(81), make([]byte, 81*(alg.DigestLen()+8)))
+		_, err = DecodeFileBranch(crowded)
+		refuses(t, fmt.Sprintf("%s a branch that carries 81 nodes", alg), err)
+		// A branch that claims more items than it has bytes for.
+		hollow := joined(encoded[:17], be32(math.MaxUint32))
+		_, err = DecodeFileBranch(hollow)
+		refuses(t, fmt.Sprintf("%s a branch that claims more items than it has bytes for", alg), err)
+		// And one that claims a list longer than any list.
+		endless := joined([]byte{alg.Code()}, be64(MaxListItems+1), be64(3), be32(2), encoded[21:])
+		_, err = DecodeFileBranch(endless)
+		refuses(t, fmt.Sprintf("%s a branch of a list longer than any list", alg), err)
 	}
-	last := len(encoded) - 1
-	refuses(t, "the branch as of a file of 10 chunks", with(7, 10))
-	refuses(t, "the branch as of a file of 8 chunks", with(7, 8))
-	refuses(t, "the branch one place on", with(15, 4))
-	refuses(t, "the branch one place back", with(15, 2))
-	refuses(t, "the branch with one item less", with(19, 1))
-	refuses(t, "the branch with no items", with(19, 0))
-	refuses(t, "the branch with another chunk", with(20, encoded[20]^1))
-	refuses(t, "the branch with another length for a chunk", with(20+35, encoded[20+35]^1))
-	refuses(t, "the branch with another size for a carried node", with(last, encoded[last]^1))
-	takes(t, "the branch as it is", with(7, 9))
-	// Every single byte of it counts.
-	for at := range encoded {
-		refuses(t, fmt.Sprintf("the branch with byte %d changed", at), with(at, encoded[at]^0x80))
-	}
-	for cut := range len(encoded) {
-		_, err := DecodeFileBranch(encoded[:cut])
-		refuses(t, fmt.Sprintf("a branch cut at %d", cut), err)
-	}
-	_, err := DecodeFileBranch(joined(encoded, []byte{0}))
-	refuses(t, "a byte after a branch", err)
-	// The chunks' lengths are held to the way of chunking, when one is given.
-	if _, err := branch.CheckWithChunking(target, must[Chunking](t)(FixedChunking(4))); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := branch.CheckWithChunking(target, must[Chunking](t)(FixedChunking(5))); err == nil {
-		t.Fatal("chunks of 4 were taken as cut at 5")
-	}
-	if _, err := branch.CheckWithChunking(target, FastCDCV1); err == nil {
-		t.Fatal("chunks of 4 were taken as cut by content")
-	}
-	// A branch that claims more carried nodes than any list needs.
-	crowded := joined(encoded[:20+2*ListItemBytes], be16(81), make([]byte, 81*40))
-	_, err = DecodeFileBranch(crowded)
-	refuses(t, "a branch that carries 81 nodes", err)
-	// A branch that claims more items than it has bytes for.
-	hollow := joined(encoded[:16], be32(math.MaxUint32))
-	_, err = DecodeFileBranch(hollow)
-	refuses(t, "a branch that claims more items than it has bytes for", err)
-	// And one that claims a list longer than any list.
-	endless := joined(be64(MaxListItems+1), be64(3), be32(2), encoded[20:])
-	_, err = DecodeFileBranch(endless)
-	refuses(t, "a branch of a list longer than any list", err)
 }
 
 func TestTheChunksThatHoldAStretchOfBytesAreFound(t *testing.T) {
@@ -758,7 +822,7 @@ func TestTheChunksThatHoldAStretchOfBytesAreFound(t *testing.T) {
 			holder = append(holder, uint64(index))
 		}
 	}
-	list := must[*FileList](t)(NewFileList(items))
+	list := must[*FileList](t)(NewFileList(HashAlgSHA256, items))
 	open := must[*OpenFile](t)(NewOpenFile(list))
 	size := list.Size()
 	if size != 31 {
@@ -793,7 +857,7 @@ func TestTheChunksThatHoldAStretchOfBytesAreFound(t *testing.T) {
 			t.Fatalf("%d bytes from %d were shown", outside[1], outside[0])
 		}
 	}
-	empty := must[*OpenFile](t)(NewOpenFile(must[*FileList](t)(NewFileList(nil))))
+	empty := must[*OpenFile](t)(NewOpenFile(must[*FileList](t)(NewFileList(HashAlgSHA256, nil))))
 	if _, _, err := empty.ChunksFor(0, 1); err == nil {
 		t.Fatal("a byte of the empty file was found")
 	}
@@ -807,145 +871,174 @@ func TestEveryBranchOfAFolderChecksAndReadsBack(t *testing.T) {
 	for index := range names {
 		names[index] = fmt.Sprintf("n%02d", index)
 	}
-	other := folderNamed(t, "other").Target()
-	for count := 1; count <= len(names); count++ {
-		list := folderNamed(t, names[:count]...)
-		open := must[*OpenFolder](t)(NewOpenFolder(list))
-		read := must[*OpenFolder](t)(DecodeOpenFolder(list.Encode()))
-		if read.List().Hash() != list.Hash() || open.List() != list {
-			t.Fatal("a list that is kept open is another list")
+	for _, alg := range bothAlgs {
+		other := folderNamedAlg(t, alg, "other").Target()
+		otherAlg := HashAlgSHA3_512
+		if alg == HashAlgSHA3_512 {
+			otherAlg = HashAlgSHA256
 		}
-		target := list.Target()
-		for start := range uint64(count) {
-			for end := start + 1; end <= uint64(count); end++ {
-				what := fmt.Sprintf("%d entries, %d up to %d", count, start, end)
-				branch := must[*FolderBranch](t)(open.Open(start, end))
-				encoded := branch.Encode()
-				if !bytes.Equal(encoded, must[*FolderBranch](t)(list.Open(start, end)).Encode()) || !bytes.Equal(encoded, must[*FolderBranch](t)(read.Open(start, end)).Encode()) {
-					t.Fatalf("%s: a list that is kept open shows another branch", what)
+		for count := 1; count <= len(names); count++ {
+			list := folderNamedAlg(t, alg, names[:count]...)
+			open := must[*OpenFolder](t)(NewOpenFolder(list))
+			read := must[*OpenFolder](t)(DecodeOpenFolder(alg, list.Encode()))
+			if read.List().Hash() != list.Hash() || open.List() != list {
+				t.Fatalf("%s: a list that is kept open is another list", alg)
+			}
+			target := list.Target()
+			for start := range uint64(count) {
+				for end := start + 1; end <= uint64(count); end++ {
+					what := fmt.Sprintf("%s %d entries, %d up to %d", alg, count, start, end)
+					branch := must[*FolderBranch](t)(open.Open(start, end))
+					encoded := branch.Encode()
+					if !bytes.Equal(encoded, must[*FolderBranch](t)(list.Open(start, end)).Encode()) || !bytes.Equal(encoded, must[*FolderBranch](t)(read.Open(start, end)).Encode()) {
+						t.Fatalf("%s: a list that is kept open shows another branch", what)
+					}
+					back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
+					if !bytes.Equal(back.Encode(), encoded) || back.Count() != uint64(count) || back.Start() != start || back.Alg() != alg {
+						t.Fatalf("%s: the branch does not read back", what)
+					}
+					takes(t, what, back.Check(target))
+					if !slices.EqualFunc(back.Entries(), list.Entries()[start:end], Entry.Equal) {
+						t.Fatalf("%s: the branch shows other entries", what)
+					}
+					refuses(t, what+", for another folder", back.Check(other))
+					refuses(t, what+", for a file", back.Check(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size}))
+					refuses(t, what+", for a folder of another size", back.Check(Target{Kind: KindFolder, Hash: target.Hash, Size: target.Size + 1}))
+					refuses(t, what+", for another hash algorithm", back.Check(Target{Kind: KindFolder, Hash: ZeroHash(otherAlg), Size: target.Size}))
 				}
-				back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
-				if !bytes.Equal(back.Encode(), encoded) || back.Count() != uint64(count) || back.Start() != start {
-					t.Fatalf("%s: the branch does not read back", what)
-				}
-				takes(t, what, back.Check(target))
-				if !slices.EqualFunc(back.Entries(), list.Entries()[start:end], Entry.Equal) {
-					t.Fatalf("%s: the branch shows other entries", what)
-				}
-				refuses(t, what+", for another folder", back.Check(other))
-				refuses(t, what+", for a file", back.Check(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size}))
-				refuses(t, what+", for a folder of another size", back.Check(Target{Kind: KindFolder, Hash: target.Hash, Size: target.Size + 1}))
 			}
 		}
+		// A branch is read whole, or not at all.
+		list := folderNamedAlg(t, alg, names[:9]...)
+		encoded := must[*FolderBranch](t)(list.Open(3, 5)).Encode()
+		for cut := range len(encoded) {
+			_, err := DecodeFolderBranch(encoded[:cut])
+			refuses(t, fmt.Sprintf("%s a branch cut at %d", alg, cut), err)
+		}
+		_, err := DecodeFolderBranch(joined(encoded, []byte{0}))
+		refuses(t, fmt.Sprintf("%s a byte after a branch", alg), err)
+		// The carried node that begins the list comes with no name, and every
+		// other one with a name: a branch is read in one way only. Here each entry
+		// takes (16 + L) bytes (name "n00" is 3 bytes), and a carried node's name
+		// follows its (L + 8) bytes.
+		entryLen := 16 + alg.DigestLen()
+		carriedFixed := alg.DigestLen() + 8
+		nameAt := 21 + 2*entryLen + 2 + carriedFixed
+		if !bytes.Equal(encoded[nameAt:nameAt+2], []byte{0, 0}) {
+			t.Fatalf("%s: the node that begins the list is carried with a name of %d bytes", alg, encoded[nameAt+1])
+		}
+		_, err = DecodeFolderBranch(joined(encoded[:nameAt], []byte{0, 3}, []byte("n00"), encoded[nameAt+2:]))
+		refuses(t, fmt.Sprintf("%s a name for the carried node that begins the list", alg), err)
+		fromTheStart := must[*FolderBranch](t)(list.Open(0, 2)).Encode()
+		if !bytes.Equal(fromTheStart[nameAt:nameAt+5], joined([]byte{0, 3}, []byte("n02"))) {
+			t.Fatalf("%s: the first carried node of a branch from the start is carried as % x", alg, fromTheStart[nameAt:nameAt+5])
+		}
+		_, err = DecodeFolderBranch(joined(fromTheStart[:nameAt], []byte{0, 0}, fromTheStart[nameAt+5:]))
+		refuses(t, fmt.Sprintf("%s no name for a carried node that is not the one that begins the list", alg), err)
 	}
-	// A branch is read whole, or not at all.
-	list := folderNamed(t, names[:9]...)
-	encoded := must[*FolderBranch](t)(list.Open(3, 5)).Encode()
-	for cut := range len(encoded) {
-		_, err := DecodeFolderBranch(encoded[:cut])
-		refuses(t, fmt.Sprintf("a branch cut at %d", cut), err)
-	}
-	_, err := DecodeFolderBranch(joined(encoded, []byte{0}))
-	refuses(t, "a byte after a branch", err)
-	// The carried node that begins the list comes with no name, and every
-	// other one with a name: a branch is read in one way only. Here each entry
-	// takes 48 bytes, and a carried node's name follows its 40 bytes.
-	nameAt := 20 + 2*48 + 2 + 40
-	if !bytes.Equal(encoded[nameAt:nameAt+2], []byte{0, 0}) {
-		t.Fatalf("the node that begins the list is carried with a name of %d bytes", encoded[nameAt+1])
-	}
-	_, err = DecodeFolderBranch(joined(encoded[:nameAt], []byte{0, 3}, []byte("n00"), encoded[nameAt+2:]))
-	refuses(t, "a name for the carried node that begins the list", err)
-	fromTheStart := must[*FolderBranch](t)(list.Open(0, 2)).Encode()
-	if !bytes.Equal(fromTheStart[nameAt:nameAt+5], joined([]byte{0, 3}, []byte("n02"))) {
-		t.Fatalf("the first carried node of a branch from the start is carried as % x", fromTheStart[nameAt:nameAt+5])
-	}
-	_, err = DecodeFolderBranch(joined(fromTheStart[:nameAt], []byte{0, 0}, fromTheStart[nameAt+5:]))
-	refuses(t, "no name for a carried node that is not the one that begins the list", err)
 }
 
 func TestANameIsShownToBeThereOrNotThereByItsOnePlace(t *testing.T) {
 	names := []string{"b", "d", "f", "h", "j", "l", "n"}
 	asked := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "b0", "B"}
-	for count := 1; count <= len(names); count++ {
-		list := folderNamed(t, names[:count]...)
-		open := must[*OpenFolder](t)(NewOpenFolder(list))
-		target := list.Target()
-		for _, name := range asked {
-			what := fmt.Sprintf("%d entries, %q", count, name)
-			place, hasPlace := list.PlaceOf(name)
-			truth, there := list.Get(name)
-			if !hasPlace {
-				t.Fatalf("%s has no place", what)
-			}
-			// The answer the folder gives.
-			answer := must[*FolderBranch](t)(list.OpenName(name))
-			encoded := answer.Encode()
-			if !bytes.Equal(encoded, must[*FolderBranch](t)(open.OpenName(name)).Encode()) {
-				t.Fatalf("%s: a list that is kept open gives another answer", what)
-			}
-			back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
-			if got, found, err := back.CheckName(target, name); err != nil || found != there || (there && !got.Equal(truth)) {
-				t.Fatalf("%s: found: %v, and it is there: %v (%v)", what, found, there, err)
-			}
-			// Any other entry shown in its place is refused, so there is
-			// one answer, and it is the true one.
-			for other := range uint64(count) {
-				shown := must[*FolderBranch](t)(list.Open(other, other+1))
-				got, found, err := shown.CheckName(target, name)
-				if other != place {
-					refuses(t, fmt.Sprintf("%s, answered at %d", what, other), err)
-				} else if err != nil || found != there || (there && !got.Equal(truth)) {
-					t.Fatalf("%s at its place %d: found: %v, and it is there: %v (%v)", what, other, found, there, err)
-				}
-			}
-			// A branch of two entries is no answer for one name.
-			if count >= 2 {
-				_, _, err := must[*FolderBranch](t)(list.Open(0, 2)).CheckName(target, name)
-				refuses(t, what+", answered by two entries", err)
-			}
-			// The true answer for another folder is no answer for this one.
-			_, _, err := back.CheckName(folderNamed(t, "other").Target(), name)
-			refuses(t, what+", answered for another folder", err)
-			_, _, err = back.CheckName(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size}, name)
-			refuses(t, what+", answered for a file", err)
+	for _, alg := range bothAlgs {
+		otherAlg := HashAlgSHA3_512
+		if alg == HashAlgSHA3_512 {
+			otherAlg = HashAlgSHA256
 		}
-		_, err := list.OpenName("a/b")
-		refuses(t, "a name with a slash", err)
-		_, _, err = must[*FolderBranch](t)(list.Open(0, 1)).CheckName(target, "")
-		refuses(t, "the empty name", err)
+		for count := 1; count <= len(names); count++ {
+			list := folderNamedAlg(t, alg, names[:count]...)
+			open := must[*OpenFolder](t)(NewOpenFolder(list))
+			target := list.Target()
+			for _, name := range asked {
+				what := fmt.Sprintf("%s %d entries, %q", alg, count, name)
+				place, hasPlace := list.PlaceOf(name)
+				truth, there := list.Get(name)
+				if !hasPlace {
+					t.Fatalf("%s has no place", what)
+				}
+				// The answer the folder gives.
+				answer := must[*FolderBranch](t)(list.OpenName(name))
+				encoded := answer.Encode()
+				if !bytes.Equal(encoded, must[*FolderBranch](t)(open.OpenName(name)).Encode()) {
+					t.Fatalf("%s: a list that is kept open gives another answer", what)
+				}
+				back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
+				if got, found, err := back.CheckName(target, name); err != nil || found != there || (there && !got.Equal(truth)) {
+					t.Fatalf("%s: found: %v, and it is there: %v (%v)", what, found, there, err)
+				}
+				// Any other entry shown in its place is refused, so there is
+				// one answer, and it is the true one.
+				for other := range uint64(count) {
+					shown := must[*FolderBranch](t)(list.Open(other, other+1))
+					got, found, err := shown.CheckName(target, name)
+					if other != place {
+						refuses(t, fmt.Sprintf("%s, answered at %d", what, other), err)
+					} else if err != nil || found != there || (there && !got.Equal(truth)) {
+						t.Fatalf("%s at its place %d: found: %v, and it is there: %v (%v)", what, other, found, there, err)
+					}
+				}
+				// A branch of two entries is no answer for one name.
+				if count >= 2 {
+					_, _, err := must[*FolderBranch](t)(list.Open(0, 2)).CheckName(target, name)
+					refuses(t, what+", answered by two entries", err)
+				}
+				// The true answer for another folder is no answer for this one.
+				_, _, err := back.CheckName(folderNamedAlg(t, alg, "other").Target(), name)
+				refuses(t, what+", answered for another folder", err)
+				_, _, err = back.CheckName(Target{Kind: KindFile, Hash: target.Hash, Size: target.Size}, name)
+				refuses(t, what+", answered for a file", err)
+				_, _, err = back.CheckName(Target{Kind: KindFolder, Hash: ZeroHash(otherAlg), Size: target.Size}, name)
+				refuses(t, what+", answered for another hash algorithm", err)
+			}
+			_, err := list.OpenName("a/b")
+			refuses(t, "a name with a slash", err)
+			_, _, err = must[*FolderBranch](t)(list.Open(0, 1)).CheckName(target, "")
+			refuses(t, "the empty name", err)
+		}
 	}
 }
 
 func TestAnEmptyFolderShowsThatItHoldsNoName(t *testing.T) {
-	empty := must[*FolderList](t)(NewFolderList(nil))
-	if _, hasPlace := empty.PlaceOf("a"); hasPlace {
-		t.Fatal("the empty folder has a place for a name")
+	for _, alg := range bothAlgs {
+		empty := must[*FolderList](t)(NewFolderList(alg, nil))
+		if _, hasPlace := empty.PlaceOf("a"); hasPlace {
+			t.Fatalf("%s: the empty folder has a place for a name", alg)
+		}
+		answer := must[*FolderBranch](t)(empty.OpenName("a"))
+		encoded := answer.Encode()
+		if len(encoded) != 23 || encoded[0] != alg.Code() {
+			t.Fatalf("%s: the answer of an empty folder takes %d bytes", alg, len(encoded))
+		}
+		if direct := must[*FolderBranch](t)(EmptyFolderBranch(alg)); !bytes.Equal(direct.Encode(), encoded) || direct.Alg() != alg {
+			t.Fatalf("%s: EmptyFolderBranch differs from OpenName on empty folder", alg)
+		}
+		back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
+		if !bytes.Equal(back.Encode(), encoded) || back.Alg() != alg {
+			t.Fatalf("%s: the answer does not read back", alg)
+		}
+		if _, found, err := back.CheckName(empty.Target(), "a"); err != nil || found {
+			t.Fatal(found, err)
+		}
+		takes(t, fmt.Sprintf("%s the branch of an empty folder", alg), back.Check(empty.Target()))
+		// The same answer for a folder that is not empty is refused.
+		full := folderNamedAlg(t, alg, "a")
+		_, _, err := back.CheckName(full.Target(), "a")
+		refuses(t, fmt.Sprintf("%s an empty folder's answer for a folder with entries", alg), err)
+		refuses(t, fmt.Sprintf("%s an empty folder's branch for a folder with entries", alg), back.Check(full.Target()))
+		// And a branch that shows nothing of a folder with entries is no branch.
+		_, err = DecodeFolderBranch(joined([]byte{alg.Code()}, be64(3), make([]byte, 8+4+2)))
+		refuses(t, fmt.Sprintf("%s a branch that shows nothing of a folder with entries", alg), err)
+		_, err = DecodeFolderBranch(joined([]byte{alg.Code()}, be64(0), make([]byte, 8+4), []byte{0, 1}, make([]byte, alg.DigestLen()+8), []byte{0, 1, 'a'}))
+		refuses(t, fmt.Sprintf("%s a branch of an empty folder that carries a node", alg), err)
+		// A branch of an empty folder that starts somewhere is no branch either.
+		_, err = DecodeFolderBranch(joined([]byte{alg.Code()}, be64(0), be64(1), make([]byte, 4+2)))
+		refuses(t, fmt.Sprintf("%s a branch of an empty folder that starts at a place", alg), err)
 	}
-	answer := must[*FolderBranch](t)(empty.OpenName("a"))
-	encoded := answer.Encode()
-	if len(encoded) != 22 {
-		t.Fatalf("the answer of an empty folder takes %d bytes", len(encoded))
+	if _, err := EmptyFolderBranch(HashAlg(0)); err == nil {
+		t.Fatal("EmptyFolderBranch accepted zero algorithm")
 	}
-	back := must[*FolderBranch](t)(DecodeFolderBranch(encoded))
-	if !bytes.Equal(back.Encode(), encoded) {
-		t.Fatal("the answer does not read back")
+	if _, err := EmptyFolderBranch(HashAlg(0x13)); err == nil {
+		t.Fatal("EmptyFolderBranch accepted unsupported algorithm")
 	}
-	if _, found, err := back.CheckName(empty.Target(), "a"); err != nil || found {
-		t.Fatal(found, err)
-	}
-	takes(t, "the branch of an empty folder", back.Check(empty.Target()))
-	// The same answer for a folder that is not empty is refused.
-	full := folderNamed(t, "a")
-	_, _, err := back.CheckName(full.Target(), "a")
-	refuses(t, "an empty folder's answer for a folder with entries", err)
-	refuses(t, "an empty folder's branch for a folder with entries", back.Check(full.Target()))
-	// And a branch that shows nothing of a folder with entries is no branch.
-	_, err = DecodeFolderBranch(joined(be64(3), make([]byte, 8+4+2)))
-	refuses(t, "a branch that shows nothing of a folder with entries", err)
-	_, err = DecodeFolderBranch(joined(be64(0), make([]byte, 8+4), []byte{0, 1}, make([]byte, 40), []byte{0, 1, 'a'}))
-	refuses(t, "a branch of an empty folder that carries a node", err)
-	// A branch of an empty folder that starts somewhere is no branch either.
-	_, err = DecodeFolderBranch(joined(be64(0), be64(1), make([]byte, 4+2)))
-	refuses(t, "a branch of an empty folder that starts at a place", err)
 }

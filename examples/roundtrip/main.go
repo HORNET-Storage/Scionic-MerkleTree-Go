@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // dirStore keeps each thing as a file named by its hash.
@@ -59,7 +59,7 @@ func (s *dirStore) path(kind scionic.Stored, hash scionic.Hash) string {
 
 // Put keeps bytes under hash. Keeping what is kept already changes nothing.
 func (s *dirStore) Put(kind scionic.Stored, hash scionic.Hash, content []byte) error {
-	lock := &s.writing[int(binary.BigEndian.Uint16(hash[:2]))%len(s.writing)]
+	lock := &s.writing[int(binary.BigEndian.Uint16(hash.Bytes()[:2]))%len(s.writing)]
 	lock.Lock()
 	defer lock.Unlock()
 	path := s.path(kind, hash)

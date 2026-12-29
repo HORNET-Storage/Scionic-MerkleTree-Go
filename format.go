@@ -1,7 +1,6 @@
 package scionic
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"iter"
 	"math/bits"
@@ -13,8 +12,8 @@ import (
 
 // The things a tree is made of, and their exact bytes.
 //
-//   - A chunk is a range of a file's bytes. Its hash is the SHA-256 of those
-//     bytes, and nothing else.
+//   - A chunk is a range of a file's bytes. Its hash is the hash of those
+//     bytes under the tree's hash algorithm, and nothing else.
 //   - A file is the list of its chunks, in the file's order.
 //   - A folder is the list of its entries, sorted by name. An entry holds a
 //     name, and the file or folder under it.
@@ -32,9 +31,9 @@ import (
 const (
 	// MaxChunkBytes is the most bytes a chunk may hold: 8 MiB.
 	MaxChunkBytes = FastCDCMaxSize
-	// ListItemBytes is how many bytes one item of a file's list takes: a
-	// hash and a length.
-	ListItemBytes = 36
+	// MaxListItemBytes is the most bytes one item of a file's list takes across
+	// supported hash algorithms: a 64-byte hash and a 4-byte length.
+	MaxListItemBytes = MaxDigestBytes + 4
 	// MaxNameBytes is the most bytes a name may hold.
 	MaxNameBytes = 255
 	// MaxExtraValues is the most values a set of extra data may hold.
@@ -53,12 +52,14 @@ const (
 	// MaxExtraBytes is the most bytes a set of extra data may take: how
 	// many values it has, and 32 values that are as long as they can be.
 	MaxExtraBytes = 2 + MaxExtraValues*(4+MaxExtraNameBytes+MaxExtraValueBytes)
-	// MaxRecordBytes is the most bytes a record may take: its fixed part,
-	// and extra data that is as full as it can be.
-	MaxRecordBytes = 66 + MaxExtraBytes
-	// MaxEntryBytes is the most bytes a folder's entry may take: its fixed
-	// part, the longest name, and extra data that is as full as it can be.
-	MaxEntryBytes = 43 + MaxNameBytes + MaxExtraBytes
+	// MaxRecordBytes is the most bytes a record may take across supported hash
+	// algorithms: its fixed part (for SHA3-512), and extra data that is as full
+	// as it can be.
+	MaxRecordBytes = 35 + MaxDigestBytes + MaxExtraBytes
+	// MaxEntryBytes is the most bytes a folder's entry may take across supported
+	// hash algorithms: its fixed part (for SHA3-512), the longest name, and
+	// extra data that is as full as it can be.
+	MaxEntryBytes = 11 + MaxDigestBytes + MaxNameBytes + MaxExtraBytes
 	// ChunkingKey names the extra value of a record that says how the tree's
 	// files were chunked.
 	ChunkingKey = "chunking"
@@ -76,10 +77,6 @@ const (
 	fileMark       = 0x10
 	folderMark     = 0x11
 	recordMark     = 0x20
-
-	// The least bytes an entry is taken to need when a count is held to
-	// the bytes that are there.
-	leastEntryBytes = 45
 )
 
 // reader reads numbers and bytes off the front of a slice. Once a
@@ -132,12 +129,42 @@ func (r *reader) u64() uint64 {
 	return 0
 }
 
-func (r *reader) hash() Hash {
-	var hash Hash
-	if taken := r.take(len(hash)); len(taken) == len(hash) {
-		copy(hash[:], taken)
+func (r *reader) alg() HashAlg {
+	code := r.u8()
+	if r.err != nil {
+		return 0
 	}
+	alg, ok := HashAlgFromCode(code)
+	if !ok {
+		r.err = invalid("an unknown hash algorithm")
+		return 0
+	}
+	return alg
+}
+
+func (r *reader) hash(alg HashAlg) Hash {
+	if !alg.Valid() {
+		if r.err == nil {
+			r.err = invalid("an unknown hash algorithm")
+		}
+		return Hash{}
+	}
+	n := alg.DigestLen()
+	taken := r.take(n)
+	if len(taken) != n {
+		return Hash{}
+	}
+	hash := Hash{alg: alg}
+	copy(hash.bytes[:n], taken)
 	return hash
+}
+
+func (r *reader) taggedHash() Hash {
+	alg := r.alg()
+	if r.err != nil {
+		return Hash{}
+	}
+	return r.hash(alg)
 }
 
 func (r *reader) remaining() int {
@@ -194,6 +221,11 @@ type Target struct {
 	Size uint64
 }
 
+// Alg is the hash algorithm used by this target.
+func (t Target) Alg() HashAlg {
+	return t.Hash.Alg()
+}
+
 func (t Target) require(kind Kind) error {
 	if t.Kind == kind {
 		return nil
@@ -202,6 +234,16 @@ func (t Target) require(kind Kind) error {
 		return invalid("a folder was given where a file is needed")
 	}
 	return invalid("a file was given where a folder is needed")
+}
+
+func (t Target) requireAlg(alg HashAlg) error {
+	if !alg.Valid() {
+		return invalid("an unknown hash algorithm")
+	}
+	if t.Hash.Alg() != alg {
+		return invalid("a target uses another hash algorithm")
+	}
+	return nil
 }
 
 // CheckName checks a name: 1 to 255 bytes of UTF-8, no "/", no zero byte,
@@ -426,16 +468,27 @@ type ChunkRef struct {
 	Length uint32
 }
 
-// ChunkRefOf is the item for a chunk with these bytes. A chunk holds 1 byte
-// to 8 MiB.
-func ChunkRefOf(bytes []byte) (ChunkRef, error) {
+// ChunkRefOf is the item for a chunk with these bytes, hashed with alg.
+// A chunk holds 1 byte to 8 MiB.
+func ChunkRefOf(alg HashAlg, bytes []byte) (ChunkRef, error) {
+	if !alg.Valid() {
+		return ChunkRef{}, invalid("an unknown hash algorithm")
+	}
 	if len(bytes) == 0 || len(bytes) > MaxChunkBytes {
 		return ChunkRef{}, invalid("a chunk does not hold 1 byte to 8 MiB")
 	}
-	return ChunkRef{Hash: HashOf(bytes), Length: uint32(len(bytes))}, nil
+	return ChunkRef{Hash: HashOf(alg, bytes), Length: uint32(len(bytes))}, nil
+}
+
+// Alg is the hash algorithm of this chunk item.
+func (p ChunkRef) Alg() HashAlg {
+	return p.Hash.Alg()
 }
 
 func (p ChunkRef) check() error {
+	if !p.Hash.Alg().Valid() {
+		return invalid("an unknown hash algorithm")
+	}
 	if p.Length == 0 || p.Length > MaxChunkBytes {
 		return invalid("a chunk does not hold 1 byte to 8 MiB")
 	}
@@ -445,16 +498,16 @@ func (p ChunkRef) check() error {
 // Matches reports whether bytes are the chunk this item names: of its
 // length, and with its hash.
 func (p ChunkRef) Matches(bytes []byte) bool {
-	return uint64(len(bytes)) == uint64(p.Length) && HashOf(bytes) == p.Hash
+	return p.Hash.Alg().Valid() && uint64(len(bytes)) == uint64(p.Length) && HashOf(p.Hash.Alg(), bytes) == p.Hash
 }
 
 func (p ChunkRef) appendTo(out []byte) []byte {
-	out = append(out, p.Hash[:]...)
+	out = append(out, p.Hash.rawBytes()...)
 	return binary.BigEndian.AppendUint32(out, p.Length)
 }
 
-func decodeChunkRef(r *reader) (ChunkRef, error) {
-	item := ChunkRef{Hash: r.hash(), Length: r.u32()}
+func decodeChunkRef(r *reader, alg HashAlg) (ChunkRef, error) {
+	item := ChunkRef{Hash: r.hash(alg), Length: r.u32()}
 	if r.err != nil {
 		return ChunkRef{}, r.err
 	}
@@ -464,13 +517,15 @@ func decodeChunkRef(r *reader) (ChunkRef, error) {
 	return item, nil
 }
 
-// leaf is the item's leaf in its file's tree.
-func (p ChunkRef) leaf() node {
-	var message [1 + ListItemBytes]byte
+// Leaf is the item's leaf in its file's tree.
+func (p ChunkRef) Leaf() Node {
+	alg := p.Hash.Alg()
+	d := alg.DigestLen()
+	var message [1 + MaxListItemBytes]byte
 	message[0] = fileLeafMark
-	copy(message[1:33], p.Hash[:])
-	binary.BigEndian.PutUint32(message[33:], p.Length)
-	return node{hash: sha256.Sum256(message[:]), size: uint64(p.Length)}
+	copy(message[1:1+d], p.Hash.rawBytes())
+	binary.BigEndian.PutUint32(message[1+d:5+d], p.Length)
+	return Node{Hash: HashOf(alg, message[:5+d]), Size: uint64(p.Length)}
 }
 
 // Entry is one entry of a folder: a name, the file or folder under it, and
@@ -489,6 +544,9 @@ func NewEntry(name string, target Target, extra ExtraData) (Entry, error) {
 	}
 	if _, err := kindFromByte(byte(target.Kind)); err != nil {
 		return Entry{}, err
+	}
+	if !target.Alg().Valid() {
+		return Entry{}, invalid("an unknown hash algorithm")
 	}
 	return Entry{name: name, target: target, extra: extra}, nil
 }
@@ -513,6 +571,11 @@ func (e Entry) Hash() Hash {
 	return e.target.Hash
 }
 
+// Alg is the hash algorithm of the target under this entry.
+func (e Entry) Alg() HashAlg {
+	return e.target.Hash.Alg()
+}
+
 // Target is the file or folder under the entry.
 func (e Entry) Target() Target {
 	return e.target
@@ -525,7 +588,7 @@ func (e Entry) Extra() ExtraData {
 
 // EncodedLen is how many bytes the entry takes in its folder's list.
 func (e Entry) EncodedLen() int {
-	return 1 + 8 + 32 + 2 + len(e.name) + e.extra.encodedLen()
+	return 1 + 8 + e.target.Hash.DigestLen() + 2 + len(e.name) + e.extra.encodedLen()
 }
 
 // Equal reports whether two entries are the same in everything.
@@ -536,13 +599,13 @@ func (e Entry) Equal(other Entry) bool {
 func (e Entry) appendTo(out []byte) []byte {
 	out = append(out, byte(e.target.Kind))
 	out = binary.BigEndian.AppendUint64(out, e.target.Size)
-	out = append(out, e.target.Hash[:]...)
+	out = append(out, e.target.Hash.rawBytes()...)
 	out = binary.BigEndian.AppendUint16(out, uint16(len(e.name)))
 	out = append(out, e.name...)
 	return e.extra.appendTo(out)
 }
 
-func decodeEntry(r *reader) (Entry, error) {
+func decodeEntry(r *reader, alg HashAlg) (Entry, error) {
 	kindByte := r.u8()
 	if r.err != nil {
 		return Entry{}, r.err
@@ -552,7 +615,7 @@ func decodeEntry(r *reader) (Entry, error) {
 		return Entry{}, err
 	}
 	size := r.u64()
-	hash := r.hash()
+	hash := r.hash(alg)
 	nameLen := int(r.u16())
 	nameBytes := r.take(nameLen)
 	if r.err != nil {
@@ -572,12 +635,18 @@ func decodeEntry(r *reader) (Entry, error) {
 	return Entry{name: name, target: Target{Kind: kind, Hash: hash, Size: size}, extra: extra}, nil
 }
 
+// Leaf is the entry's leaf in its folder's tree.
+func (e Entry) Leaf() Node {
+	node, _ := e.leafWith(nil)
+	return node
+}
+
 // leafWith is the entry's leaf in its folder's tree. It writes the entry
 // into room, and gives room back for the next entry.
-func (e Entry) leafWith(room []byte) (node, []byte) {
+func (e Entry) leafWith(room []byte) (Node, []byte) {
 	room = append(room[:0], folderLeafMark)
 	room = e.appendTo(room)
-	return node{hash: sha256.Sum256(room), size: e.target.Size}, room
+	return Node{Hash: HashOf(e.target.Hash.Alg(), room), Size: e.target.Size}, room
 }
 
 // leavesOf gives the leaves of a folder's entries, with their names.
@@ -595,18 +664,20 @@ func leavesOf(entries []Entry) []leaf {
 func leavesOfItems(items []ChunkRef) []leaf {
 	leaves := make([]leaf, len(items))
 	for at := range items {
-		leaves[at].node = items[at].leaf()
+		leaves[at].node = items[at].Leaf()
 	}
 	return leaves
 }
 
 func ownerHash(mark byte, count, size uint64, list Hash) Hash {
-	var message [49]byte
+	alg := list.Alg()
+	d := alg.DigestLen()
+	var message [17 + MaxDigestBytes]byte
 	message[0] = mark
 	binary.BigEndian.PutUint64(message[1:9], count)
 	binary.BigEndian.PutUint64(message[9:17], size)
-	copy(message[17:], list[:])
-	return sha256.Sum256(message[:])
+	copy(message[17:17+d], list.rawBytes())
+	return HashOf(alg, message[:17+d])
 }
 
 // FileHash is the hash of a file with count chunks and size bytes, whose
@@ -623,15 +694,18 @@ func FolderHash(count, size uint64, list Hash) Hash {
 
 // confirm holds a rebuilt top against the file or folder it should be the
 // top of.
-func confirm(target Target, count uint64, top node) error {
+func confirm(target Target, count uint64, top Node) error {
+	if err := target.requireAlg(top.Hash.Alg()); err != nil {
+		return err
+	}
 	what := "a file's list"
-	hash := FileHash(count, top.size, top.hash)
+	hash := FileHash(count, top.Size, top.Hash)
 	if target.Kind == KindFolder {
 		what = "a folder's list"
-		hash = FolderHash(count, top.size, top.hash)
+		hash = FolderHash(count, top.Size, top.Hash)
 	}
-	if top.size != target.Size {
-		return sizeMismatch(what, target.Size, top.size)
+	if top.Size != target.Size {
+		return sizeMismatch(what, target.Size, top.Size)
 	}
 	if hash != target.Hash {
 		return hashMismatch(what)
@@ -749,44 +823,57 @@ func (c Chunking) CheckCount(size, count uint64) error {
 
 // FileList is a file: the list of its chunks, in the file's order.
 type FileList struct {
+	alg   HashAlg
 	items []ChunkRef
 	size  uint64
 	hash  Hash
 }
 
-// NewFileList is the file with these chunks, in this order. A chunk that
-// occurs twice is listed twice. No chunks at all is the empty file.
-func NewFileList(items []ChunkRef) (*FileList, error) {
-	return newFileList(append([]ChunkRef(nil), items...))
+// NewFileList is the file with these chunks, in this order, hashed with alg.
+// A chunk that occurs twice is listed twice. No chunks at all is the empty file.
+func NewFileList(alg HashAlg, items []ChunkRef) (*FileList, error) {
+	return newFileList(alg, append([]ChunkRef(nil), items...))
 }
 
 // newFileList is NewFileList for items that nothing else holds.
-func newFileList(items []ChunkRef) (*FileList, error) {
+func newFileList(alg HashAlg, items []ChunkRef) (*FileList, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	for at := range items {
+		if items[at].Hash.Alg() != alg {
+			return nil, invalid("a chunk uses another hash algorithm than its file")
+		}
 		if err := items[at].check(); err != nil {
 			return nil, err
 		}
 	}
-	top, err := topOf(fileTree, leavesOfItems(items))
+	top, err := topOf(alg, fileTree, leavesOfItems(items))
 	if err != nil {
 		return nil, err
 	}
 	return &FileList{
+		alg:   alg,
 		items: items,
-		size:  top.size,
-		hash:  FileHash(uint64(len(items)), top.size, top.hash),
+		size:  top.Size,
+		hash:  FileHash(uint64(len(items)), top.Size, top.Hash),
 	}, nil
 }
 
-// itemsOf reads the items of a whole list: 36 bytes for each chunk.
-func itemsOf(bytes []byte) ([]ChunkRef, error) {
-	if len(bytes)%ListItemBytes != 0 {
+// itemsOf reads the items of a whole list: alg.ListItemBytes() bytes for each
+// chunk.
+func itemsOf(alg HashAlg, bytes []byte) ([]ChunkRef, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	itemBytes := alg.ListItemBytes()
+	if len(bytes)%itemBytes != 0 {
 		return nil, invalid("a file's list is not a whole number of items")
 	}
 	r := reader{bytes: bytes, what: "a file's list"}
-	items := make([]ChunkRef, 0, len(bytes)/ListItemBytes)
+	items := make([]ChunkRef, 0, len(bytes)/itemBytes)
 	for !r.isEmpty() {
-		item, err := decodeChunkRef(&r)
+		item, err := decodeChunkRef(&r, alg)
 		if err != nil {
 			return nil, err
 		}
@@ -795,18 +882,23 @@ func itemsOf(bytes []byte) ([]ChunkRef, error) {
 	return items, nil
 }
 
-// DecodeFileList reads a whole list: 36 bytes for each chunk.
-func DecodeFileList(bytes []byte) (*FileList, error) {
-	items, err := itemsOf(bytes)
+// DecodeFileList reads a whole list: alg.ListItemBytes() bytes for each chunk.
+func DecodeFileList(alg HashAlg, bytes []byte) (*FileList, error) {
+	items, err := itemsOf(alg, bytes)
 	if err != nil {
 		return nil, err
 	}
-	return newFileList(items)
+	return newFileList(alg, items)
+}
+
+// Alg is the hash algorithm used by this file list.
+func (l *FileList) Alg() HashAlg {
+	return l.alg
 }
 
 // Encode gives the list's bytes.
 func (l *FileList) Encode() []byte {
-	out := make([]byte, 0, len(l.items)*ListItemBytes)
+	out := make([]byte, 0, len(l.items)*l.alg.ListItemBytes())
 	for _, item := range l.items {
 		out = item.appendTo(out)
 	}
@@ -842,7 +934,7 @@ func (l *FileList) Target() Target {
 
 // EncodedLen is how many bytes the list takes.
 func (l *FileList) EncodedLen() uint64 {
-	return uint64(len(l.items)) * ListItemBytes
+	return uint64(len(l.items)) * uint64(l.alg.ListItemBytes())
 }
 
 // CheckChunking reports whether every chunk has a length that chunking gives.
@@ -862,7 +954,7 @@ func (l *FileList) CheckChunking(chunking Chunking) error {
 // Open shows chunks start up to, not including, end. This hashes the whole
 // list each time: keep an OpenFile to show many parts.
 func (l *FileList) Open(start, end uint64) (*FileBranch, error) {
-	tree, err := buildListTree(fileTree, leavesOfItems(l.items))
+	tree, err := buildListTree(l.alg, fileTree, leavesOfItems(l.items))
 	if err != nil {
 		return nil, err
 	}
@@ -875,6 +967,7 @@ func (l *FileList) openWith(tree *listTree, start, end uint64) (*FileBranch, err
 		return nil, err
 	}
 	return &FileBranch{
+		alg:     l.alg,
 		count:   l.Count(),
 		start:   start,
 		items:   append([]ChunkRef(nil), l.items[start:end]...),
@@ -894,7 +987,10 @@ type OpenFile struct {
 
 // NewOpenFile keeps the tree of a list.
 func NewOpenFile(list *FileList) (*OpenFile, error) {
-	tree, err := buildListTree(fileTree, leavesOfItems(list.items))
+	if list == nil || !list.alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	tree, err := buildListTree(list.alg, fileTree, leavesOfItems(list.items))
 	if err != nil {
 		return nil, err
 	}
@@ -903,12 +999,12 @@ func NewOpenFile(list *FileList) (*OpenFile, error) {
 
 // DecodeOpenFile reads a whole list as DecodeFileList does, and keeps its
 // tree. The list is hashed once for both.
-func DecodeOpenFile(bytes []byte) (*OpenFile, error) {
-	items, err := itemsOf(bytes)
+func DecodeOpenFile(alg HashAlg, bytes []byte) (*OpenFile, error) {
+	items, err := itemsOf(alg, bytes)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := buildListTree(fileTree, leavesOfItems(items))
+	tree, err := buildListTree(alg, fileTree, leavesOfItems(items))
 	if err != nil {
 		return nil, err
 	}
@@ -917,9 +1013,10 @@ func DecodeOpenFile(bytes []byte) (*OpenFile, error) {
 		return nil, err
 	}
 	list := &FileList{
+		alg:   alg,
 		items: items,
-		size:  top.size,
-		hash:  FileHash(uint64(len(items)), top.size, top.hash),
+		size:  top.Size,
+		hash:  FileHash(uint64(len(items)), top.Size, top.Hash),
 	}
 	return openFileWith(list, tree), nil
 }
@@ -933,6 +1030,11 @@ func openFileWith(list *FileList, tree *listTree) *OpenFile {
 	}
 	starts = append(starts, at)
 	return &OpenFile{list: list, tree: tree, starts: starts}
+}
+
+// Alg is the hash algorithm used by this file.
+func (f *OpenFile) Alg() HashAlg {
+	return f.list.alg
 }
 
 // List is the file's list.
@@ -980,10 +1082,16 @@ func (f *OpenFile) OpenBytes(offset, length uint64) (*FileBranch, error) {
 // FileBranch is a branch of a file's list, with the nodes that stand for the rest
 // of it.
 type FileBranch struct {
+	alg     HashAlg
 	count   uint64
 	start   uint64
 	items   []ChunkRef
 	carried []carried
+}
+
+// Alg is the hash algorithm used by this branch.
+func (r *FileBranch) Alg() HashAlg {
+	return r.alg
 }
 
 // Count is how many chunks the whole file is said to have.
@@ -1004,7 +1112,9 @@ func (r *FileBranch) Items() []ChunkRef {
 
 // Encode gives the branch's bytes.
 func (r *FileBranch) Encode() []byte {
-	out := make([]byte, 0, 22+len(r.items)*ListItemBytes+len(r.carried)*40)
+	carriedBytes := r.alg.DigestLen() + 8
+	out := make([]byte, 0, 23+len(r.items)*r.alg.ListItemBytes()+len(r.carried)*carriedBytes)
+	out = append(out, r.alg.Code())
 	out = binary.BigEndian.AppendUint64(out, r.count)
 	out = binary.BigEndian.AppendUint64(out, r.start)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(r.items)))
@@ -1013,8 +1123,8 @@ func (r *FileBranch) Encode() []byte {
 	}
 	out = binary.BigEndian.AppendUint16(out, uint16(len(r.carried)))
 	for at := range r.carried {
-		out = append(out, r.carried[at].node.hash[:]...)
-		out = binary.BigEndian.AppendUint64(out, r.carried[at].node.size)
+		out = append(out, r.carried[at].node.Hash.rawBytes()...)
+		out = binary.BigEndian.AppendUint64(out, r.carried[at].node.Size)
 	}
 	return out
 }
@@ -1022,16 +1132,20 @@ func (r *FileBranch) Encode() []byte {
 // DecodeFileBranch reads a branch of a file's list.
 func DecodeFileBranch(bytes []byte) (*FileBranch, error) {
 	r := reader{bytes: bytes, what: "a branch of a file's list"}
+	alg := r.alg()
+	if r.err != nil {
+		return nil, r.err
+	}
 	count, start, shownItems, err := branchHeader(&r)
 	if err != nil {
 		return nil, err
 	}
-	if shownItems == 0 || r.remaining()/ListItemBytes < shownItems {
+	if shownItems == 0 || r.remaining()/alg.ListItemBytes() < shownItems {
 		return nil, invalid("a branch of a file's list is cut short, or shows nothing")
 	}
 	items := make([]ChunkRef, 0, shownItems)
 	for index := 0; index < shownItems; index++ {
-		item, err := decodeChunkRef(&r)
+		item, err := decodeChunkRef(&r, alg)
 		if err != nil {
 			return nil, err
 		}
@@ -1043,7 +1157,7 @@ func DecodeFileBranch(bytes []byte) (*FileBranch, error) {
 	}
 	var nodes []carried
 	for index := 0; index < carriedNodes; index++ {
-		over := node{hash: r.hash(), size: r.u64()}
+		over := Node{Hash: r.hash(alg), Size: r.u64()}
 		if r.err != nil {
 			return nil, r.err
 		}
@@ -1052,7 +1166,7 @@ func DecodeFileBranch(bytes []byte) (*FileBranch, error) {
 	if err := r.finish(); err != nil {
 		return nil, err
 	}
-	return &FileBranch{count: count, start: start, items: items, carried: nodes}, nil
+	return &FileBranch{alg: alg, count: count, start: start, items: items, carried: nodes}, nil
 }
 
 // Check checks the branch against the file it is said to be a part of, and
@@ -1071,6 +1185,12 @@ func (r *FileBranch) check(file Target, chunking *Chunking) (uint64, error) {
 	if err := file.require(KindFile); err != nil {
 		return 0, err
 	}
+	if !r.alg.Valid() {
+		return 0, invalid("an unknown hash algorithm")
+	}
+	if err := file.requireAlg(r.alg); err != nil {
+		return 0, err
+	}
 	if chunking != nil {
 		if err := chunking.CheckCount(file.Size, r.count); err != nil {
 			return 0, err
@@ -1082,7 +1202,7 @@ func (r *FileBranch) check(file Target, chunking *Chunking) (uint64, error) {
 			}
 		}
 	}
-	result, err := checkBranch(fileTree, r.count, r.start, leavesOfItems(r.items), r.carried)
+	result, err := checkBranch(r.alg, fileTree, r.count, r.start, leavesOfItems(r.items), r.carried)
 	if err != nil {
 		return 0, err
 	}
@@ -1127,45 +1247,57 @@ func carriedCount(r *reader) (int, error) {
 // FolderList is a folder: the list of its entries, sorted by name, with no
 // name twice.
 type FolderList struct {
+	alg        HashAlg
 	entries    []Entry
 	size       uint64
 	hash       Hash
 	encodedLen uint64
 }
 
-// NewFolderList is the folder with these entries. They must be in the order
-// of their names' bytes, with no name twice. No entries is the empty folder.
-func NewFolderList(entries []Entry) (*FolderList, error) {
-	return newFolderList(append([]Entry(nil), entries...))
+// NewFolderList is the folder with these entries, hashed with alg. They must
+// be in the order of their names' bytes, with no name twice. No entries is
+// the empty folder.
+func NewFolderList(alg HashAlg, entries []Entry) (*FolderList, error) {
+	return newFolderList(alg, append([]Entry(nil), entries...))
 }
 
 // newFolderList is NewFolderList for entries that nothing else holds.
-func newFolderList(entries []Entry) (*FolderList, error) {
+func newFolderList(alg HashAlg, entries []Entry) (*FolderList, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	var encodedLen uint64
 	for at := range entries {
 		if entries[at].name == "" {
 			return nil, invalid("an entry of a folder was not made as an entry")
 		}
+		if entries[at].Alg() != alg {
+			return nil, invalid("an entry uses another hash algorithm than its folder")
+		}
 		encodedLen += uint64(entries[at].EncodedLen())
 	}
-	top, err := topOf(folderTree, leavesOf(entries))
+	top, err := topOf(alg, folderTree, leavesOf(entries))
 	if err != nil {
 		return nil, err
 	}
 	return &FolderList{
+		alg:        alg,
 		entries:    entries,
-		size:       top.size,
-		hash:       FolderHash(uint64(len(entries)), top.size, top.hash),
+		size:       top.Size,
+		hash:       FolderHash(uint64(len(entries)), top.Size, top.Hash),
 		encodedLen: encodedLen,
 	}, nil
 }
 
 // entriesOf reads the entries of a whole list, one after another.
-func entriesOf(bytes []byte) ([]Entry, error) {
+func entriesOf(alg HashAlg, bytes []byte) ([]Entry, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	r := reader{bytes: bytes, what: "a folder's list"}
 	var entries []Entry
 	for !r.isEmpty() {
-		entry, err := decodeEntry(&r)
+		entry, err := decodeEntry(&r, alg)
 		if err != nil {
 			return nil, err
 		}
@@ -1175,12 +1307,17 @@ func entriesOf(bytes []byte) ([]Entry, error) {
 }
 
 // DecodeFolderList reads a whole list: its entries, one after another.
-func DecodeFolderList(bytes []byte) (*FolderList, error) {
-	entries, err := entriesOf(bytes)
+func DecodeFolderList(alg HashAlg, bytes []byte) (*FolderList, error) {
+	entries, err := entriesOf(alg, bytes)
 	if err != nil {
 		return nil, err
 	}
-	return newFolderList(entries)
+	return newFolderList(alg, entries)
+}
+
+// Alg is the hash algorithm used by this folder list.
+func (l *FolderList) Alg() HashAlg {
+	return l.alg
 }
 
 // Encode gives the list's bytes.
@@ -1251,7 +1388,7 @@ func (l *FolderList) PlaceOf(name string) (uint64, bool) {
 // Open shows entries start up to, not including, end. This hashes the whole
 // list each time: keep an OpenFolder to show many parts.
 func (l *FolderList) Open(start, end uint64) (*FolderBranch, error) {
-	tree, err := buildListTree(folderTree, leavesOf(l.entries))
+	tree, err := buildListTree(l.alg, folderTree, leavesOf(l.entries))
 	if err != nil {
 		return nil, err
 	}
@@ -1261,7 +1398,7 @@ func (l *FolderList) Open(start, end uint64) (*FolderBranch, error) {
 // OpenName shows the entry at the one place where name can be. It answers
 // whether the folder has the name, whichever way the answer falls.
 func (l *FolderList) OpenName(name string) (*FolderBranch, error) {
-	tree, err := buildListTree(folderTree, leavesOf(l.entries))
+	tree, err := buildListTree(l.alg, folderTree, leavesOf(l.entries))
 	if err != nil {
 		return nil, err
 	}
@@ -1274,6 +1411,7 @@ func (l *FolderList) openWith(tree *listTree, start, end uint64) (*FolderBranch,
 		return nil, err
 	}
 	return &FolderBranch{
+		alg:     l.alg,
 		count:   l.Count(),
 		start:   start,
 		entries: append([]Entry(nil), l.entries[start:end]...),
@@ -1287,7 +1425,7 @@ func (l *FolderList) openNameWith(tree *listTree, name string) (*FolderBranch, e
 	}
 	place, found := l.PlaceOf(name)
 	if !found {
-		return &FolderBranch{}, nil
+		return &FolderBranch{alg: l.alg}, nil
 	}
 	return l.openWith(tree, place, place+1)
 }
@@ -1301,7 +1439,10 @@ type OpenFolder struct {
 
 // NewOpenFolder keeps the tree of a list.
 func NewOpenFolder(list *FolderList) (*OpenFolder, error) {
-	tree, err := buildListTree(folderTree, leavesOf(list.entries))
+	if list == nil || !list.alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	tree, err := buildListTree(list.alg, folderTree, leavesOf(list.entries))
 	if err != nil {
 		return nil, err
 	}
@@ -1310,12 +1451,12 @@ func NewOpenFolder(list *FolderList) (*OpenFolder, error) {
 
 // DecodeOpenFolder reads a whole list as DecodeFolderList does, and keeps
 // its tree. The list is hashed once for both.
-func DecodeOpenFolder(bytes []byte) (*OpenFolder, error) {
-	entries, err := entriesOf(bytes)
+func DecodeOpenFolder(alg HashAlg, bytes []byte) (*OpenFolder, error) {
+	entries, err := entriesOf(alg, bytes)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := buildListTree(folderTree, leavesOf(entries))
+	tree, err := buildListTree(alg, folderTree, leavesOf(entries))
 	if err != nil {
 		return nil, err
 	}
@@ -1328,12 +1469,18 @@ func DecodeOpenFolder(bytes []byte) (*OpenFolder, error) {
 		encodedLen += uint64(entries[at].EncodedLen())
 	}
 	list := &FolderList{
+		alg:        alg,
 		entries:    entries,
-		size:       top.size,
-		hash:       FolderHash(uint64(len(entries)), top.size, top.hash),
+		size:       top.Size,
+		hash:       FolderHash(uint64(len(entries)), top.Size, top.Hash),
 		encodedLen: encodedLen,
 	}
 	return &OpenFolder{list: list, tree: tree}, nil
+}
+
+// Alg is the hash algorithm used by this folder.
+func (f *OpenFolder) Alg() HashAlg {
+	return f.list.alg
 }
 
 // List is the folder's list.
@@ -1352,13 +1499,27 @@ func (f *OpenFolder) OpenName(name string) (*FolderBranch, error) {
 }
 
 // FolderBranch is a branch of a folder's list, with the nodes that stand for the
-// rest of it. A branch of an empty folder shows nothing, and carries nothing:
-// the zero value is that branch.
+// rest of it. A branch of an empty folder shows nothing, and carries nothing.
 type FolderBranch struct {
+	alg     HashAlg
 	count   uint64
 	start   uint64
 	entries []Entry
 	carried []carried
+}
+
+// EmptyFolderBranch is the branch of an empty folder hashed with alg: it shows
+// nothing, and carries nothing.
+func EmptyFolderBranch(alg HashAlg) (*FolderBranch, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	return &FolderBranch{alg: alg}, nil
+}
+
+// Alg is the hash algorithm used by this branch.
+func (r *FolderBranch) Alg() HashAlg {
+	return r.alg
 }
 
 // Count is how many entries the whole folder is said to have.
@@ -1380,6 +1541,7 @@ func (r *FolderBranch) Entries() []Entry {
 // Encode gives the branch's bytes.
 func (r *FolderBranch) Encode() []byte {
 	var out []byte
+	out = append(out, r.alg.Code())
 	out = binary.BigEndian.AppendUint64(out, r.count)
 	out = binary.BigEndian.AppendUint64(out, r.start)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(r.entries)))
@@ -1388,8 +1550,8 @@ func (r *FolderBranch) Encode() []byte {
 	}
 	out = binary.BigEndian.AppendUint16(out, uint16(len(r.carried)))
 	for at := range r.carried {
-		out = append(out, r.carried[at].node.hash[:]...)
-		out = binary.BigEndian.AppendUint64(out, r.carried[at].node.size)
+		out = append(out, r.carried[at].node.Hash.rawBytes()...)
+		out = binary.BigEndian.AppendUint64(out, r.carried[at].node.Size)
 		out = binary.BigEndian.AppendUint16(out, uint16(len(r.carried[at].firstName)))
 		out = append(out, r.carried[at].firstName...)
 	}
@@ -1399,6 +1561,10 @@ func (r *FolderBranch) Encode() []byte {
 // DecodeFolderBranch reads a branch of a folder's list.
 func DecodeFolderBranch(bytes []byte) (*FolderBranch, error) {
 	r := reader{bytes: bytes, what: "a branch of a folder's list"}
+	alg := r.alg()
+	if r.err != nil {
+		return nil, r.err
+	}
 	count, start, shownEntries, err := branchHeader(&r)
 	if err != nil {
 		return nil, err
@@ -1406,13 +1572,12 @@ func DecodeFolderBranch(bytes []byte) (*FolderBranch, error) {
 	if (shownEntries == 0) != (count == 0) {
 		return nil, invalid("a branch of a folder's list shows nothing")
 	}
-	// An entry takes 45 bytes at least, so a count is held to the bytes.
-	if r.remaining()/leastEntryBytes < shownEntries {
+	if r.remaining()/alg.MinEntryBytes() < shownEntries {
 		return nil, invalid("a branch of a folder's list is cut short")
 	}
 	entries := make([]Entry, 0, shownEntries)
 	for index := 0; index < shownEntries; index++ {
-		entry, err := decodeEntry(&r)
+		entry, err := decodeEntry(&r, alg)
 		if err != nil {
 			return nil, err
 		}
@@ -1424,7 +1589,7 @@ func DecodeFolderBranch(bytes []byte) (*FolderBranch, error) {
 	}
 	var nodes []carried
 	for index := 0; index < carriedNodes; index++ {
-		over := node{hash: r.hash(), size: r.u64()}
+		over := Node{Hash: r.hash(alg), Size: r.u64()}
 		nameLen := int(r.u16())
 		if r.err != nil {
 			return nil, r.err
@@ -1454,7 +1619,7 @@ func DecodeFolderBranch(bytes []byte) (*FolderBranch, error) {
 	if count == 0 && len(nodes) != 0 {
 		return nil, invalid("a branch of an empty folder carries nodes")
 	}
-	return &FolderBranch{count: count, start: start, entries: entries, carried: nodes}, nil
+	return &FolderBranch{alg: alg, count: count, start: start, entries: entries, carried: nodes}, nil
 }
 
 // Check checks the branch against the folder it is said to be a part of. Every
@@ -1464,13 +1629,19 @@ func (r *FolderBranch) Check(folder Target) error {
 	if err := folder.require(KindFolder); err != nil {
 		return err
 	}
+	if !r.alg.Valid() {
+		return invalid("an unknown hash algorithm")
+	}
+	if err := folder.requireAlg(r.alg); err != nil {
+		return err
+	}
 	if r.count == 0 {
 		if len(r.entries) != 0 || len(r.carried) != 0 || r.start != 0 {
 			return invalid("a branch of an empty folder shows something")
 		}
-		return confirm(folder, 0, node{})
+		return confirm(folder, 0, emptyListNode(r.alg))
 	}
-	result, err := checkBranch(folderTree, r.count, r.start, leavesOf(r.entries), r.carried)
+	result, err := checkBranch(r.alg, folderTree, r.count, r.start, leavesOf(r.entries), r.carried)
 	if err != nil {
 		return err
 	}
@@ -1488,6 +1659,12 @@ func (r *FolderBranch) CheckName(folder Target, name string) (Entry, bool, error
 	if err := folder.require(KindFolder); err != nil {
 		return Entry{}, false, err
 	}
+	if !r.alg.Valid() {
+		return Entry{}, false, invalid("an unknown hash algorithm")
+	}
+	if err := folder.requireAlg(r.alg); err != nil {
+		return Entry{}, false, err
+	}
 	if r.count == 0 {
 		return Entry{}, false, r.Check(folder)
 	}
@@ -1496,7 +1673,7 @@ func (r *FolderBranch) CheckName(folder Target, name string) (Entry, bool, error
 	}
 	entry := r.entries[0]
 	over, _ := entry.leafWith(nil)
-	result, present, err := checkLookup(r.count, r.start, leaf{node: over, name: entry.name}, name, r.carried)
+	result, present, err := checkLookup(r.alg, r.count, r.start, leaf{node: over, name: entry.name}, name, r.carried)
 	if err != nil {
 		return Entry{}, false, err
 	}
@@ -1537,6 +1714,9 @@ func NewRecord(top Target, totals Totals, chunking Chunking, extra ExtraData) (*
 	if _, err := kindFromByte(byte(top.Kind)); err != nil {
 		return nil, err
 	}
+	if !top.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	extra, err := extra.Without(ChunkingKey).WithText(ChunkingKey, chunking.Tag())
 	if err != nil {
 		return nil, err
@@ -1557,6 +1737,10 @@ func DecodeRecord(bytes []byte) (*Record, error) {
 	if mark != recordMark {
 		return nil, invalid("a record does not start with its mark")
 	}
+	alg := r.alg()
+	if r.err != nil {
+		return nil, r.err
+	}
 	kindByte := r.u8()
 	if r.err != nil {
 		return nil, r.err
@@ -1566,7 +1750,7 @@ func DecodeRecord(bytes []byte) (*Record, error) {
 		return nil, err
 	}
 	size := r.u64()
-	hash := r.hash()
+	hash := r.hash(alg)
 	var totals Totals
 	totals.Chunks = r.u64()
 	totals.ChunkBytes = r.u64()
@@ -1596,12 +1780,18 @@ func DecodeRecord(bytes []byte) (*Record, error) {
 	return &Record{top: top, totals: totals, extra: extra, chunking: chunking}, nil
 }
 
+// Alg is the hash algorithm used by this tree.
+func (r *Record) Alg() HashAlg {
+	return r.top.Hash.Alg()
+}
+
 // Encode gives the record's bytes.
 func (r *Record) Encode() []byte {
-	out := make([]byte, 0, 66+r.extra.encodedLen())
-	out = append(out, recordMark, byte(r.top.Kind))
+	alg := r.Alg()
+	out := make([]byte, 0, alg.RecordFixedBytes()+r.extra.encodedLen())
+	out = append(out, recordMark, alg.Code(), byte(r.top.Kind))
 	out = binary.BigEndian.AppendUint64(out, r.top.Size)
-	out = append(out, r.top.Hash[:]...)
+	out = append(out, r.top.Hash.rawBytes()...)
 	out = binary.BigEndian.AppendUint64(out, r.totals.Chunks)
 	out = binary.BigEndian.AppendUint64(out, r.totals.ChunkBytes)
 	out = binary.BigEndian.AppendUint64(out, r.totals.ListBytes)
@@ -1610,7 +1800,7 @@ func (r *Record) Encode() []byte {
 
 // Root is the tree's root: the hash of the record.
 func (r *Record) Root() Root {
-	return RootOfRecord(r.Encode())
+	return RootOfRecord(r.Alg(), r.Encode())
 }
 
 // Top is the file or folder on top of the tree.
@@ -1636,14 +1826,18 @@ func (r *Record) Chunking() Chunking {
 // checkTotals holds a record's numbers to what must hold between them in
 // any tree. Whether the totals are right is checked against the whole tree.
 func checkTotals(top Target, totals Totals) error {
+	if !top.Alg().Valid() {
+		return invalid("an unknown hash algorithm")
+	}
+	itemBytes := uint64(top.Alg().ListItemBytes())
 	fits := totals.Chunks <= totals.ChunkBytes && totals.ChunkBytes <= top.Size
 	if high, most := bits.Mul64(totals.Chunks, MaxChunkBytes); high == 0 && totals.ChunkBytes > most {
 		fits = false
 	}
-	if high, least := bits.Mul64(totals.Chunks, ListItemBytes); high != 0 || totals.ListBytes < least {
+	if high, least := bits.Mul64(totals.Chunks, itemBytes); high != 0 || totals.ListBytes < least {
 		fits = false
 	}
-	if top.Kind != KindFolder && totals.ListBytes%ListItemBytes != 0 {
+	if top.Kind != KindFolder && totals.ListBytes%itemBytes != 0 {
 		fits = false
 	}
 	if !fits {

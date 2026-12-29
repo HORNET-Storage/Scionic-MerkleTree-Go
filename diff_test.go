@@ -274,3 +274,33 @@ func TestALimitOnChangesIsHeldExactly(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffSupportsSHA3_512AndRefusesCrossAlgorithm(t *testing.T) {
+	folder := writeTree(t, sampleFiles())
+	store := NewMemoryStore()
+	old256 := must[Root](t)(Build(store, folder, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA256}))
+	old512 := must[Root](t)(Build(store, folder, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA3_512}))
+	if err := os.Remove(filepath.Join(folder, "readme.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, folder, map[string][]byte{"notes.txt": []byte("hello sha3")})
+	new512 := must[Root](t)(Build(store, folder, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA3_512}))
+
+	changes := must[[]Change](t)(Diff(store, old512, new512))
+	if len(changes) != 2 || changes[0].Path != "notes.txt" || changes[0].Kind != ChangeAdded ||
+		changes[1].Path != "readme.txt" || changes[1].Kind != ChangeRemoved {
+		t.Fatalf("unexpected SHA3-512 diff: %+v", changes)
+	}
+	if _, err := Diff(store, old256, old512); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Diff across SHA-256 and SHA3-512 was not refused: %v", err)
+	}
+	if _, err := Diff(store, old512, old256); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Diff across SHA3-512 and SHA-256 was not refused: %v", err)
+	}
+	if _, err := Diff(store, Root{}, old512); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Diff with zero old root was not refused: %v", err)
+	}
+	if _, err := Diff(store, old512, Root{}); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Diff with zero new root was not refused: %v", err)
+	}
+}

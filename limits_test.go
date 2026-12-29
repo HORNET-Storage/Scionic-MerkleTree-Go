@@ -112,10 +112,10 @@ func TestAnAnswerThatIsTooLongIsRefusedByItsLength(t *testing.T) {
 	}
 	must[*HaveMap](t)(remote.Have(model))
 	// 300 bytes lie in 20 chunks of 16 bytes at the most, the two at the
-	// ends counted: 23 bytes, 20 items, and 80 nodes of 40 bytes. A chunk
+	// ends counted: 24 bytes, 20 items, and 80 nodes of 40 bytes. A chunk
 	// may be 17 bytes long. And 63 chunks are 63 bits: 8 bytes, after the
 	// frame's first byte and the count.
-	if want := []int{MaxRecordBytes, 23 + 20*36 + 80*40, 17, 17}; !slices.Equal(peer.wire.limits, want) {
+	if want := []int{MaxRecordBytes, 24 + 20*36 + 80*40, 17, 17}; !slices.Equal(peer.wire.limits, want) {
 		t.Fatalf("the limits were %v", peer.wire.limits)
 	}
 }
@@ -168,10 +168,10 @@ func TestALongFrameThatNeverComesCostsLittle(t *testing.T) {
 func treeWithAChunkOfTwoLengths(t *testing.T) (record *Record, folder *FolderList, right, wrong *FileList, whole []byte) {
 	t.Helper()
 	whole = corpusBytes("whole", 16)
-	item := must[ChunkRef](t)(ChunkRefOf(whole))
-	right = must[*FileList](t)(NewFileList([]ChunkRef{item}))
-	wrong = must[*FileList](t)(NewFileList([]ChunkRef{{Hash: item.Hash, Length: 15}}))
-	folder = must[*FolderList](t)(NewFolderList([]Entry{plainEntry(t, "a", right.Target()), plainEntry(t, "b", wrong.Target())}))
+	item := must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, whole))
+	right = must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{item}))
+	wrong = must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{{Hash: item.Hash, Length: 15}}))
+	folder = must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "a", right.Target()), plainEntry(t, "b", wrong.Target())}))
 	totals := Totals{Chunks: 1, ChunkBytes: 16, ListBytes: 72 + folder.EncodedLen()}
 	record = must[*Record](t)(NewRecord(folder.Target(), totals, smallChunks(t), ExtraData{}))
 	return record, folder, right, wrong, whole
@@ -214,7 +214,7 @@ func TestAnIntakeThatRefusedAPartOfItsTreeIsDone(t *testing.T) {
 	if _, err := intake.Finish(); !errors.Is(err, ErrIntakeFailed) {
 		t.Fatal(err)
 	}
-	if held, _ := dest.Has(StoredChunk, HashOf(whole)); held {
+	if held, _ := dest.Has(StoredChunk, SHA256(whole)); held {
 		t.Fatal("a chunk was kept after the tree was found to be wrong")
 	}
 	// A new intake goes on from what the store holds, and finds the same.

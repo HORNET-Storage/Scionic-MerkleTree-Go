@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // The README is held to the module, so that it cannot fall behind it: the
@@ -32,7 +32,7 @@ func TestTheReadmeNamesThisVersion(t *testing.T) {
 		"version-" + scionic.Version + "-",
 		"version " + scionic.Version,
 		"What's New in " + scionic.Version,
-		"/v2@v" + scionic.Version,
+		"/v3@v" + scionic.Version,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the README does not say %q", want)

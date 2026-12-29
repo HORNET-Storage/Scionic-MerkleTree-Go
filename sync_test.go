@@ -41,7 +41,7 @@ func TestATreeIsFetchedWholeIntoAnEmptyStore(t *testing.T) {
 				t.Fatal("another record was asked for")
 			}
 		case AskFolder:
-			list := must[*FolderList](t)(DecodeFolderList(keptIn(t, dest, StoredFolderList, asked.Hash)))
+			list := must[*FolderList](t)(DecodeFolderList(HashAlgSHA256, keptIn(t, dest, StoredFolderList, asked.Hash)))
 			for _, entry := range list.Entries() {
 				known = append(known, entry.Hash())
 			}
@@ -66,15 +66,15 @@ func TestChunksAreAskedForByTheirFileAndTheirNumbers(t *testing.T) {
 	must[*Summary](t)(Fetch(NewMemoryStore(), root, peer))
 	model := targetAt(t, source, root, "weights/model.bin")
 	// The file has 63 chunks, and two names. All of its chunks are asked
-	// for once, in one request of 45 bytes.
+	// for once, in one request of 46 bytes.
 	var forModel [][]byte
 	for _, request := range peer.wire.requests {
 		if asked := must[Request](t)(DecodeRequest(request)); asked.Kind == AskChunks && asked.Hash == model.Hash {
 			forModel = append(forModel, request)
 		}
 	}
-	if len(forModel) != 1 || len(forModel[0]) != 45 {
-		t.Fatalf("the file's chunks were asked for in %d requests", len(forModel))
+	if len(forModel) != 1 || len(forModel[0]) != 46 {
+		t.Fatalf("the file's chunks were asked for in %d requests (len %d)", len(forModel), len(forModel[0]))
 	}
 	if asked := must[Request](t)(DecodeRequest(forModel[0])); asked != RequestChunks(model.Hash, 0, 63) {
 		t.Fatalf("%+v", asked)
@@ -384,7 +384,7 @@ func TestATreeGoesThroughABundleAndBack(t *testing.T) {
 		t.Fatal("a stream that is no bundle was taken")
 	}
 	// A bundle of one tree is not taken for another.
-	wrong := RootOfRecord([]byte("another tree"))
+	wrong := RootOfRecord(HashAlgSHA256, []byte("another tree"))
 	if _, err := Import(NewMemoryStore(), wrong, bytes.NewReader(bundle)); !errors.Is(err, ErrHashMismatch) {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestAResponderSaysWhatItDoesNotHoldAndWhatLiesOutside(t *testing.T) {
 	source, root := sampleTree(t)
 	model := targetAt(t, source, root, "weights/model.bin")
 	weights := targetAt(t, source, root, "weights")
-	unknown := HashOf([]byte("nobody holds this"))
+	unknown := SHA256([]byte("nobody holds this"))
 	responder := NewResponder(source)
 	answer := func(request Request) []Frame {
 		t.Helper()
@@ -416,7 +416,7 @@ func TestAResponderSaysWhatItDoesNotHoldAndWhatLiesOutside(t *testing.T) {
 		}
 	}
 	for _, request := range []Request{
-		RequestRecord(Root(unknown)),
+		RequestRecord(RootFromHash(unknown)),
 		RequestFolder(unknown),
 		RequestFile(unknown),
 		RequestChunk(unknown),
@@ -472,5 +472,85 @@ func TestAResponderSaysWhatItDoesNotHoldAndWhatLiesOutside(t *testing.T) {
 	}
 	if came != 0 || weights.Kind != KindFolder {
 		t.Fatalf("%d frames came for requests that are malformed", came)
+	}
+}
+
+func TestSHA3_512SyncRemoteAndBundleEndToEnd(t *testing.T) {
+	dir := writeTree(t, sampleFiles())
+	source := NewMemoryStore()
+	root := must[Root](t)(Build(source, dir, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA3_512}))
+	if root.Alg() != HashAlgSHA3_512 {
+		t.Fatalf("unexpected alg %s", root.Alg())
+	}
+
+	// Fetch over in-process Peer and verify SHA3-512 RequestChunks wire size (78 bytes).
+	dest := NewMemoryStore()
+	peer := newTestPeer(source)
+	summary := must[*Summary](t)(Fetch(dest, root, peer))
+	if !sameSummary(summary, must[*Summary](t)(VerifyWith(dest, root, VerifyOptions{Rechunk: true}))) || !sameStores(dest, source) {
+		t.Fatal("SHA3-512 Fetch did not reproduce the source store")
+	}
+	model := targetAt(t, source, root, "weights/model.bin")
+	var forModel [][]byte
+	for _, req := range peer.wire.requests {
+		if asked := must[Request](t)(DecodeRequest(req)); asked.Kind == AskChunks && asked.Hash == model.Hash {
+			forModel = append(forModel, req)
+		}
+	}
+	if len(forModel) != 1 || len(forModel[0]) != 78 {
+		t.Fatalf("SHA3-512 RequestChunks count=%d len=%d", len(forModel), len(forModel[0]))
+	}
+
+	// Remote Lookup, Entries (including empty folder), Entry (including empty folder), Read, Have.
+	remote := must[*Remote](t)(OpenRemote(NewResponder(source), root))
+	if remote.Record().Alg() != HashAlgSHA3_512 {
+		t.Fatalf("remote record alg is %s", remote.Record().Alg())
+	}
+	entry, found, err := remote.Lookup("weights/model.bin")
+	if err != nil || !found || entry.Target() != model {
+		t.Fatalf("remote.Lookup model: %v %v %v", entry, found, err)
+	}
+	if _, found, err := remote.Lookup("weights/absent"); err != nil || found {
+		t.Fatalf("remote.Lookup absent: %v %v", found, err)
+	}
+	nothing := targetAt(t, source, root, "nothing-here")
+	emptyEntries := must[*Entries](t)(remote.Entries(nothing, 0, 5))
+	if emptyEntries.Total != 0 || len(emptyEntries.Entries) != 0 {
+		t.Fatalf("SHA3-512 empty folder entries: %+v", emptyEntries)
+	}
+	if _, found, err := remote.Entry(nothing, "x"); err != nil || found {
+		t.Fatalf("SHA3-512 empty folder entry: %v %v", found, err)
+	}
+	var out bytes.Buffer
+	if err := remote.Read(model, 100, 333, &out); err != nil || !bytes.Equal(out.Bytes(), corpusBytes("model", 1000)[100:433]) {
+		t.Fatalf("SHA3-512 remote.Read failed: %v", err)
+	}
+	have := must[*HaveMap](t)(remote.Have(model))
+	if have.Count() != 63 || have.Held() != 63 {
+		t.Fatalf("SHA3-512 remote.Have: %d/%d", have.Held(), have.Count())
+	}
+
+	// Export / Import bundle.
+	var bundle bytes.Buffer
+	if err := Export(source, root, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	if string(bundle.Bytes()[:8]) != BundleMagic {
+		t.Fatalf("unexpected bundle magic %q", bundle.Bytes()[:8])
+	}
+	imported := NewMemoryStore()
+	must[*Summary](t)(Import(imported, root, bytes.NewReader(bundle.Bytes())))
+	if !sameStores(imported, source) {
+		t.Fatal("SHA3-512 Import did not reproduce the source store")
+	}
+
+	// StreamPeer + Serve over connection.
+	streamDest := NewMemoryStore()
+	got, _, served := connected(source, RequestsAheadBytes, 7, func(streamPeer *StreamPeer) error {
+		_, err := Fetch(streamDest, root, streamPeer)
+		return err
+	})
+	if got != nil || served != nil || !sameStores(streamDest, source) {
+		t.Fatalf("SHA3-512 streamed Fetch failed: %v %v", got, served)
 	}
 }

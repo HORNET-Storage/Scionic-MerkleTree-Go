@@ -21,7 +21,7 @@ import (
 type Stored uint8
 
 const (
-	// StoredChunk is a chunk's bytes, under the SHA-256 of them.
+	// StoredChunk is a chunk's bytes, under the hash of them.
 	StoredChunk Stored = iota + 1
 	// StoredFileList is a file's whole list, under the file's hash.
 	StoredFileList
@@ -140,7 +140,7 @@ func NewMemoryStore() *MemoryStore {
 }
 
 func (s *MemoryStore) shard(hash Hash) *memoryShard {
-	return &s.shards[hash[0]%memoryShards]
+	return &s.shards[hash.bytes[0]%memoryShards]
 }
 
 // Put keeps a copy of bytes under hash.
@@ -231,21 +231,31 @@ func (s *MemoryStore) Bytes(kind Stored) uint64 {
 func (s *MemoryStore) Hashes(kind Stored) []Hash {
 	var hashes []Hash
 	s.each(kind, func(hash Hash, _ []byte) { hashes = append(hashes, hash) })
-	slices.SortFunc(hashes, func(left, right Hash) int { return bytes.Compare(left[:], right[:]) })
+	slices.SortFunc(hashes, func(left, right Hash) int { return left.Compare(right) })
 	return hashes
 }
 
 // loadRecord gives the record of root, read from the store and checked
 // against the root. It gives nil when the store does not hold it.
 func loadRecord(store Store, root Root) (*Record, error) {
+	if !root.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	kept, found, err := store.Get(StoredRecord, root.Hash())
 	if err != nil || !found {
 		return nil, err
 	}
-	if RootOfRecord(kept) != root {
+	if RootOfRecord(root.Alg(), kept) != root {
 		return nil, corrupt("a stored record", root.Hash())
 	}
-	return DecodeRecord(kept)
+	record, err := DecodeRecord(kept)
+	if err != nil {
+		return nil, err
+	}
+	if record.Alg() != root.Alg() {
+		return nil, corrupt("a stored record", root.Hash())
+	}
+	return record, nil
 }
 
 // confirmSize: a list read from a store has to hold the bytes its parent
@@ -264,12 +274,15 @@ func loadFolder(store Store, folder Target) (*FolderList, error) {
 	if err := folder.require(KindFolder); err != nil {
 		return nil, err
 	}
+	if !folder.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	kept, found, err := store.Get(StoredFolderList, folder.Hash)
 	if err != nil || !found {
 		return nil, err
 	}
 	const what = "a stored folder's list"
-	list, err := DecodeFolderList(kept)
+	list, err := DecodeFolderList(folder.Alg(), kept)
 	if err != nil || list.Hash() != folder.Hash {
 		return nil, corrupt(what, folder.Hash)
 	}
@@ -286,12 +299,15 @@ func loadFile(store Store, file Target) (*FileList, error) {
 	if err := file.require(KindFile); err != nil {
 		return nil, err
 	}
+	if !file.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	kept, found, err := store.Get(StoredFileList, file.Hash)
 	if err != nil || !found {
 		return nil, err
 	}
 	const what = "a stored file's list"
-	list, err := DecodeFileList(kept)
+	list, err := DecodeFileList(file.Alg(), kept)
 	if err != nil || list.Hash() != file.Hash {
 		return nil, corrupt(what, file.Hash)
 	}
@@ -303,10 +319,13 @@ func loadFile(store Store, file Target) (*FileList, error) {
 
 // checkChunk reports whether bytes are the chunk that item names.
 func checkChunk(item ChunkRef, content []byte, what string) error {
+	if !item.Alg().Valid() {
+		return invalid("an unknown hash algorithm")
+	}
 	if uint64(len(content)) != uint64(item.Length) {
 		return sizeMismatch(what, uint64(item.Length), uint64(len(content)))
 	}
-	if HashOf(content) != item.Hash {
+	if HashOf(item.Alg(), content) != item.Hash {
 		return hashMismatch(what)
 	}
 	return nil
@@ -363,8 +382,11 @@ func lent(store Store, kind Stored, hash Hash, with func(bytes []byte) error) (b
 // not hash to the chunk's hash are damaged. Bytes that do, and are not as
 // many as the item says, show that the item is wrong.
 func lendChunk(store Store, item ChunkRef, with func(bytes []byte) error) (bool, error) {
+	if !item.Alg().Valid() {
+		return false, invalid("an unknown hash algorithm")
+	}
 	return lent(store, StoredChunk, item.Hash, func(kept []byte) error {
-		if HashOf(kept) != item.Hash {
+		if HashOf(item.Alg(), kept) != item.Hash {
 			return corrupt("a stored chunk", item.Hash)
 		}
 		if uint64(len(kept)) != uint64(item.Length) {

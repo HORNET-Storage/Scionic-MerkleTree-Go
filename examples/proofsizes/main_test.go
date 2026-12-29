@@ -18,8 +18,8 @@ type measured struct {
 }
 
 var (
-	folderRows = []measured{{10, 610, 300}, {1_000, 61_000, 648}, {10_000, 610_000, 880}, {1_000_000, 61_000_000, 1228}}
-	fileRows   = []measured{{10, 360, 219}, {1_000, 36_000, 459}, {10_000, 360_000, 619}, {500_000, 18_000_000, 819}}
+	folderRows = []measured{{10, 610, 301}, {1_000, 61_000, 649}, {10_000, 610_000, 881}, {1_000_000, 61_000_000, 1229}}
+	fileRows   = []measured{{10, 360, 220}, {1_000, 36_000, 460}, {10_000, 360_000, 620}, {500_000, 18_000_000, 820}}
 )
 
 // withCommas writes a number as the README does: 1,228.
@@ -58,7 +58,7 @@ func TestTheExamplePrintsBothTables(t *testing.T) {
 			t.Fatalf("the example did not print %q:\n%s", want, printed)
 		}
 	}
-	if !strings.Contains(printed, "49674x") || !strings.Contains(printed, "21978x") {
+	if !strings.Contains(printed, "49634x") || !strings.Contains(printed, "21951x") {
 		t.Fatalf("the example did not print how much smaller the longest branches are:\n%s", printed)
 	}
 }

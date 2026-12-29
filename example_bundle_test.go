@@ -7,7 +7,7 @@ import (
 	"log"
 	"os"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // A whole tree can travel as one stream, and two trees in one store can be

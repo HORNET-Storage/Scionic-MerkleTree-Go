@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // Anything that answers requests is a peer: a connection to another machine,

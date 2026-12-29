@@ -13,10 +13,10 @@ import (
 
 // What goes between two peers: requests, frames, and frames on a stream.
 
-func everyRequest() []Request {
-	hash := HashOf([]byte("x"))
+func everyRequest(alg HashAlg) []Request {
+	hash := HashOf(alg, []byte("x"))
 	return []Request{
-		RequestRecord(Root(hash)),
+		RequestRecord(RootFromHash(hash)),
 		RequestFolder(hash),
 		RequestFolderBranch(hash, 3, 9),
 		RequestFolderName(hash, "model.safetensors"),
@@ -30,82 +30,100 @@ func everyRequest() []Request {
 }
 
 func TestEveryRequestReadsBackAndIsReadInOneWayOnly(t *testing.T) {
-	var tags []byte
-	for _, request := range everyRequest() {
-		encoded := request.Encode()
-		if read, err := DecodeRequest(encoded); err != nil || read != request || !bytes.Equal(read.Encode(), encoded) {
-			t.Fatalf("%+v does not read back: %v", request, err)
-		}
-		for cut := range len(encoded) {
-			_, err := DecodeRequest(encoded[:cut])
-			refuses(t, fmt.Sprintf("%+v cut at %d", request, cut), err)
-		}
-		_, err := DecodeRequest(joined(encoded, []byte{0}))
-		refuses(t, fmt.Sprintf("%+v with a byte after it", request), err)
-		if len(encoded) > MaxRequestBytes {
-			t.Fatalf("%+v takes %d bytes", request, len(encoded))
-		}
-		// Every byte of a request is part of what it asks: no two requests
-		// read as one.
-		for at := range encoded {
-			changed := slices.Clone(encoded)
-			changed[at] ^= 0x01
-			if read, err := DecodeRequest(changed); err == nil && read == request {
-				t.Fatalf("%+v with byte %d changed is read as the same request", request, at)
+	if BundleMagic != "SCIONIC\x02" {
+		t.Fatalf("BundleMagic is %q", BundleMagic)
+	}
+	for _, alg := range bothAlgs {
+		var tags []byte
+		for _, request := range everyRequest(alg) {
+			encoded := request.Encode()
+			if encoded[1] != alg.Code() {
+				t.Fatalf("%s %+v: alg byte is %#x", alg, request, encoded[1])
 			}
+			if read, err := DecodeRequest(encoded); err != nil || read != request || !bytes.Equal(read.Encode(), encoded) {
+				t.Fatalf("%s %+v does not read back: %v", alg, request, err)
+			}
+			for cut := range len(encoded) {
+				_, err := DecodeRequest(encoded[:cut])
+				refuses(t, fmt.Sprintf("%s %+v cut at %d", alg, request, cut), err)
+			}
+			_, err := DecodeRequest(joined(encoded, []byte{0}))
+			refuses(t, fmt.Sprintf("%s %+v with a byte after it", alg, request), err)
+			if len(encoded) > MaxRequestBytes {
+				t.Fatalf("%s %+v takes %d bytes", alg, request, len(encoded))
+			}
+			// Every byte of a request is part of what it asks: no two requests
+			// read as one.
+			for at := range encoded {
+				changed := slices.Clone(encoded)
+				changed[at] ^= 0x01
+				if read, err := DecodeRequest(changed); err == nil && read == request {
+					t.Fatalf("%s %+v with byte %d changed is read as the same request", alg, request, at)
+				}
+			}
+			tags = append(tags, encoded[0])
 		}
-		tags = append(tags, encoded[0])
+		if !bytes.Equal(tags, []byte{0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39}) {
+			t.Fatalf("%s: the requests start with % x", alg, tags)
+		}
+		// "Chunks 100 to 200 of this file" is 14 + L bytes (46 for SHA-256, 78 for SHA3-512).
+		if length := len(everyRequest(alg)[7].Encode()); length != 14+alg.DigestLen() {
+			t.Fatalf("%s: RequestChunks took %d bytes", alg, length)
+		}
 	}
-	if !bytes.Equal(tags, []byte{0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39}) {
-		t.Fatalf("the requests start with % x", tags)
-	}
-	// "Chunks 100 to 200 of this file" is 45 bytes, whatever the file.
-	if length := len(everyRequest()[7].Encode()); length != 45 {
-		t.Fatal(length)
-	}
-	// The longest request there can be asks for the longest name.
-	longest := RequestFolderName(HashOf([]byte("x")), string(bytes.Repeat([]byte{'n'}, MaxNameBytes)))
+	// The longest request there can be asks for the longest name under SHA3-512 (323 bytes).
+	longest := RequestFolderName(SHA3_512([]byte("x")), string(bytes.Repeat([]byte{'n'}, MaxNameBytes)))
 	if encoded := longest.Encode(); len(encoded) != MaxRequestBytes {
-		t.Fatal(len(encoded))
+		t.Fatalf("longest request took %d bytes, want %d", len(encoded), MaxRequestBytes)
 	} else if read, err := DecodeRequest(encoded); err != nil || read != longest {
 		t.Fatal(err)
 	}
 }
 
 func TestARequestForNothingOrForANameNoFolderHoldsIsRefused(t *testing.T) {
-	hash := HashOf([]byte("x"))
-	ranged := func(tag byte, start uint64, count uint32) error {
-		_, err := DecodeRequest(joined([]byte{tag}, hash[:], be64(start), be32(count)))
-		return err
+	for _, alg := range bothAlgs {
+		hash := HashOf(alg, []byte("x"))
+		prefix := func(tag byte) []byte { return joined([]byte{tag, alg.Code()}, hash.Bytes()) }
+		ranged := func(tag byte, start uint64, count uint32) error {
+			_, err := DecodeRequest(joined(prefix(tag), be64(start), be32(count)))
+			return err
+		}
+		for _, tag := range []byte{0x32, 0x35, 0x37} {
+			takes(t, fmt.Sprintf("%s request %#x for one item", alg, tag), ranged(tag, 0, 1))
+			takes(t, fmt.Sprintf("%s request %#x for the last place there can be", alg, tag), ranged(tag, MaxListItems-1, 1))
+			takes(t, fmt.Sprintf("%s request %#x for as many items as a number holds", alg, tag), ranged(tag, 0, math.MaxUint32))
+			refuses(t, fmt.Sprintf("%s request %#x for no items", alg, tag), ranged(tag, 0, 0))
+			refuses(t, fmt.Sprintf("%s request %#x beyond any list", alg, tag), ranged(tag, MaxListItems, 1))
+			refuses(t, fmt.Sprintf("%s request %#x at the widest place", alg, tag), ranged(tag, math.MaxUint64, 1))
+		}
+		named := func(name string) error {
+			_, err := DecodeRequest(joined(prefix(0x33), be16(len(name)), []byte(name)))
+			return err
+		}
+		takes(t, fmt.Sprintf("%s a request for a name", alg), named("a"))
+		for _, name := range []string{"", ".", "..", "a/b", "a\x00", "\xff", string(bytes.Repeat([]byte{'n'}, MaxNameBytes+1))} {
+			refuses(t, fmt.Sprintf("%s a request for the name %q", alg, name), named(name))
+		}
+		stretch := func(offset, length uint64) error {
+			_, err := DecodeRequest(joined(prefix(0x36), be64(offset), be64(length)))
+			return err
+		}
+		takes(t, fmt.Sprintf("%s a request for one byte", alg), stretch(0, 1))
+		takes(t, fmt.Sprintf("%s a request for the last byte a number reaches", alg), stretch(math.MaxUint64-1, 1))
+		refuses(t, fmt.Sprintf("%s a request for no bytes", alg), stretch(0, 0))
+		refuses(t, fmt.Sprintf("%s a request for bytes beyond any file", alg), stretch(math.MaxUint64, 1))
+		refuses(t, fmt.Sprintf("%s a request for bytes that wrap around", alg), stretch(2, math.MaxUint64))
+		for _, tag := range []byte{0x00, 0x20, 0x2f, 0x3a, 0xff} {
+			_, err := DecodeRequest(prefix(tag))
+			refuses(t, fmt.Sprintf("%s a request of the unknown kind %#x", alg, tag), err)
+		}
 	}
-	for _, tag := range []byte{0x32, 0x35, 0x37} {
-		takes(t, fmt.Sprintf("request %#x for one item", tag), ranged(tag, 0, 1))
-		takes(t, fmt.Sprintf("request %#x for the last place there can be", tag), ranged(tag, MaxListItems-1, 1))
-		takes(t, fmt.Sprintf("request %#x for as many items as a number holds", tag), ranged(tag, 0, math.MaxUint32))
-		refuses(t, fmt.Sprintf("request %#x for no items", tag), ranged(tag, 0, 0))
-		refuses(t, fmt.Sprintf("request %#x beyond any list", tag), ranged(tag, MaxListItems, 1))
-		refuses(t, fmt.Sprintf("request %#x at the widest place", tag), ranged(tag, math.MaxUint64, 1))
-	}
-	named := func(name string) error {
-		_, err := DecodeRequest(joined([]byte{0x33}, hash[:], be16(len(name)), []byte(name)))
-		return err
-	}
-	takes(t, "a request for a name", named("a"))
-	for _, name := range []string{"", ".", "..", "a/b", "a\x00", "\xff", string(bytes.Repeat([]byte{'n'}, MaxNameBytes+1))} {
-		refuses(t, fmt.Sprintf("a request for the name %q", name), named(name))
-	}
-	stretch := func(offset, length uint64) error {
-		_, err := DecodeRequest(joined([]byte{0x36}, hash[:], be64(offset), be64(length)))
-		return err
-	}
-	takes(t, "a request for one byte", stretch(0, 1))
-	takes(t, "a request for the last byte a number reaches", stretch(math.MaxUint64-1, 1))
-	refuses(t, "a request for no bytes", stretch(0, 0))
-	refuses(t, "a request for bytes beyond any file", stretch(math.MaxUint64, 1))
-	refuses(t, "a request for bytes that wrap around", stretch(2, math.MaxUint64))
-	for _, tag := range []byte{0x00, 0x20, 0x2f, 0x3a, 0xff} {
-		_, err := DecodeRequest(joined([]byte{tag}, hash[:]))
-		refuses(t, fmt.Sprintf("a request of the unknown kind %#x", tag), err)
+	// Unknown hash algorithm codes are refused in requests.
+	for _, badAlg := range []byte{0x00, 0x11, 0x13, 0x16, 0x1e, 0xff} {
+		_, err := DecodeRequest(joined([]byte{0x30, badAlg}, make([]byte, 32)))
+		refuses(t, fmt.Sprintf("request with unknown alg %#x (32 bytes)", badAlg), err)
+		_, err = DecodeRequest(joined([]byte{0x30, badAlg}, make([]byte, 64)))
+		refuses(t, fmt.Sprintf("request with unknown alg %#x (64 bytes)", badAlg), err)
 	}
 }
 
@@ -190,10 +208,10 @@ func TestFramesAreToldApartByTheirFirstByte(t *testing.T) {
 	if frame := must[Frame](t)(DecodeFrame(HaveFrame(held))); frame.Kind != FrameHave || !bytes.Equal(frame.Have.Encode(), held.Encode()) {
 		t.Fatalf("a map of held chunks: %+v", frame)
 	}
-	if frame := must[Frame](t)(DecodeFrame([]byte{0x20, 1})); frame.Kind != FrameRecord || !bytes.Equal(frame.Bytes, []byte{0x20, 1}) {
+	if frame := must[Frame](t)(DecodeFrame([]byte{0x20, 0x12, 1})); frame.Kind != FrameRecord || !bytes.Equal(frame.Bytes, []byte{0x20, 0x12, 1}) {
 		t.Fatalf("a record: %+v", frame)
 	}
-	fileBranch := must[*FileBranch](t)(must[*FileList](t)(NewFileList([]ChunkRef{chunkOf(1, 4), chunkOf(2, 4), chunkOf(3, 4)})).Open(1, 2))
+	fileBranch := must[*FileBranch](t)(must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 4), chunkOf(2, 4), chunkOf(3, 4)})).Open(1, 2))
 	if frame := must[Frame](t)(DecodeFrame(FileBranchFrame(fileBranch))); frame.Kind != FrameFileBranch || !bytes.Equal(frame.FileBranch.Encode(), fileBranch.Encode()) {
 		t.Fatalf("a branch of a file's list: %+v", frame)
 	}

@@ -21,7 +21,7 @@ func TestAFileNeverComesBackShort(t *testing.T) {
 	list := fileListOf(t, source, model)
 	last := list.Items()[list.Count()-1]
 	isLast := func(frame []byte) bool {
-		return FrameKind(frame[0]) == FrameChunk && HashOf(frame[1:]) == last.Hash
+		return FrameKind(frame[0]) == FrameChunk && SHA256(frame[1:]) == last.Hash
 	}
 	// A peer that never sends the file's last chunk.
 	dest, err := fetchTampered(t, source, root, func(_ []byte, frames [][]byte) [][]byte {
@@ -108,7 +108,7 @@ func TestOneNameHasOnePlaceInAFolder(t *testing.T) {
 		folder := Target{Kind: KindFolder, Hash: hashed.hash, Size: hashed.size}
 		listBytes := oracleFolderListBytes(entries)
 		record := oracleRecordBytes(2, hashed.size, hashed.hash, [3]uint64{0, 0, uint64(len(listBytes))}, oracleChunkingTag("fixed-16"))
-		root := RootOfRecord(record)
+		root := RootOfRecord(HashAlgSHA256, record)
 		// Whole, the list is refused as soon as it is read.
 		dest := NewMemoryStore()
 		intake := must[*Intake](t)(NewIntake(dest, root))
@@ -220,7 +220,7 @@ func TestNoPlaceExistsBeyondTheCountAndAForkIsNoLeaf(t *testing.T) {
 	}
 	// The library and the rule written a second time agree on what the
 	// honest file is.
-	built := must[*FileList](t)(DecodeFileList(oracleFileListBytes(items)))
+	built := must[*FileList](t)(DecodeFileList(HashAlgSHA256, oracleFileListBytes(items)))
 	if built.Hash() != hashed.hash || built.Size() != hashed.size {
 		t.Fatal("the library hashes a file otherwise than the rule")
 	}
@@ -262,7 +262,7 @@ func TestATreeThatIsTooDeepIsRefusedHoweverItArrives(t *testing.T) {
 	deepestAllowed := must[Root](t)(builder.Finish(inner, ExtraData{}))
 	totals := must[*Summary](t)(Verify(source, deepestAllowed)).Record.Totals()
 	// One folder more, and a record for it written without the builder.
-	over := must[*FolderList](t)(NewFolderList([]Entry{plainEntry(t, "d", inner)}))
+	over := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "d", inner)}))
 	source.Put(StoredFolderList, over.Hash(), over.Encode())
 	totals.ListBytes += over.EncodedLen()
 	forged := must[*Record](t)(NewRecord(over.Target(), totals, smallChunks(t), ExtraData{}))
@@ -368,10 +368,14 @@ func TestMalformedInputIsAnErrorAndNeverACrash(t *testing.T) {
 		DecodeFrame(frame)
 		DecodeRequest(frame)
 		DecodeRecord(frame)
-		DecodeFileList(frame)
-		DecodeFolderList(frame)
-		DecodeOpenFile(frame)
-		DecodeOpenFolder(frame)
+		DecodeFileList(HashAlgSHA256, frame)
+		DecodeFileList(HashAlgSHA3_512, frame)
+		DecodeFolderList(HashAlgSHA256, frame)
+		DecodeFolderList(HashAlgSHA3_512, frame)
+		DecodeOpenFile(HashAlgSHA256, frame)
+		DecodeOpenFile(HashAlgSHA3_512, frame)
+		DecodeOpenFolder(HashAlgSHA256, frame)
+		DecodeOpenFolder(HashAlgSHA3_512, frame)
 		DecodeHaveMap(frame)
 		if branch, err := DecodeFileBranch(frame); err == nil {
 			branch.Check(model)

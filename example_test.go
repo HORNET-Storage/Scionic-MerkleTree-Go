@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // A folder becomes a Scionic Merkle Tree, the tree is verified, one file is
@@ -54,7 +54,7 @@ func Example() {
 		log.Fatal(err)
 	}
 	// Output:
-	// bafkreifxao4std4w2b2cmzl6boesplar2mlntpqdwx43ujnvijef7hbbsy
+	// bafkreihv7xtty7j5gknfdi3ggwfjgzukcxjw2f2gbjss5bknyqsogdd6nq
 	// 2 files, 3145743 bytes
 	// config.json holds 15 bytes
 }

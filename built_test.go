@@ -100,7 +100,7 @@ func TestTheRootIsWhatTheFormatSaysItIs(t *testing.T) {
 		}
 	}
 	// A chunk's hash is the plain SHA-256 of its bytes.
-	if got := HashOf(a).Hex(); got != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" {
+	if got := SHA256(a).Hex(); got != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" {
 		t.Fatal(got)
 	}
 	// Nothing else is in the store: the record, two folders, three files
@@ -402,7 +402,7 @@ func TestALinkIsNeverFollowed(t *testing.T) {
 	if !linkToFile(link, filepath.Join(temp, "outside-secret.txt")) {
 		t.Skip("this account cannot make a link")
 	}
-	secret := HashOf([]byte("not part of the folder"))
+	secret := SHA256([]byte("not part of the folder"))
 	for _, workers := range []int{1, 4} {
 		store := NewMemoryStore()
 		_, err := Build(store, folder, BuildOptions{Chunking: smallChunks(t), Workers: workers})
@@ -509,5 +509,67 @@ func TestAFolderOnDiskThatIsTooDeepIsNotBuilt(t *testing.T) {
 	root := must[Root](t)(Build(store, top, smallOptions(t)))
 	if folders := must[*Summary](t)(Verify(store, root)).Folders; folders != 128 {
 		t.Fatalf("128 folders, one inside the other, are %d folders of a tree", folders)
+	}
+}
+
+func TestBuildingWithSHA3_512(t *testing.T) {
+	a, b := []byte("hello"), corpusBytes("b-sha3", 40)
+	top := writeTree(t, map[string][]byte{"a.txt": a, "sub/b.bin": b, "sub/empty": nil})
+	var stores []*MemoryStore
+	var roots []Root
+	for _, workers := range []int{1, 2, 0} {
+		store := NewMemoryStore()
+		opts := BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA3_512, Workers: workers}
+		root := must[Root](t)(Build(store, top, opts))
+		roots = append(roots, root)
+		stores = append(stores, store)
+	}
+	root := roots[0]
+	store := stores[0]
+	for at := range stores {
+		if roots[at] != root || !sameStores(stores[at], store) {
+			t.Fatal("SHA3-512 build differed across worker counts")
+		}
+		if _, err := VerifyWith(stores[at], roots[at], VerifyOptions{Rechunk: true}); err != nil {
+			t.Fatalf("SHA3-512 verify failed: %v", err)
+		}
+	}
+	if root.Alg() != HashAlgSHA3_512 || !strings.HasPrefix(root.String(), "bafkriq") || len(root.String()) != 110 {
+		t.Fatalf("unexpected SHA3-512 root: %s (%s)", root, root.Alg())
+	}
+	// Verify every hash against the independent oracle.
+	alg := HashAlgSHA3_512
+	aItems := []oracleItem{oracleItemOfAlg(alg, a)}
+	bItems := []oracleItem{oracleItemOfAlg(alg, b[:16]), oracleItemOfAlg(alg, b[16:32]), oracleItemOfAlg(alg, b[32:])}
+	aFile := oracleFileHashWith(alg, aItems)
+	bFile := oracleFileHashWith(alg, bItems)
+	emptyFile := oracleFileHashWith(alg, nil)
+	sub := []oracleEntry{oracleFile("b.bin", bFile.hash, bFile.size), oracleFile("empty", emptyFile.hash, 0)}
+	subFolder := oracleFolderHashWith(alg, sub)
+	tree := []oracleEntry{oracleFile("a.txt", aFile.hash, aFile.size), oracleFolder("sub", subFolder.hash, subFolder.size)}
+	topFolder := oracleFolderHashWith(alg, tree)
+	listBytes := uint64(68 + 3*68 + len(oracleFolderListBytes(sub)) + len(oracleFolderListBytes(tree)))
+	record := oracleRecordBytes(2, 45, topFolder.hash, [3]uint64{4, 45, listBytes}, oracleChunkingTag("fixed-16"))
+	if root.Hash() != oracleDigest(alg, record) {
+		t.Fatalf("SHA3-512 root is %s, oracle says %s", root.Hash().Hex(), oracleDigest(alg, record).Hex())
+	}
+	// NewBuilderWithHash and Hash() getter, plus rejection of invalid/mismatched algorithms.
+	builder := must[*Builder](t)(NewBuilderWithHash(NewMemoryStore(), smallChunks(t), HashAlgSHA3_512))
+	if builder.Hash() != HashAlgSHA3_512 {
+		t.Fatalf("builder.Hash() = %s", builder.Hash())
+	}
+	if NewBuilder(NewMemoryStore(), smallChunks(t)).Hash() != HashAlgSHA256 {
+		t.Fatal("default NewBuilder hash is not SHA-256")
+	}
+	if _, err := NewBuilderWithHash(NewMemoryStore(), smallChunks(t), HashAlg(0x13)); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("NewBuilderWithHash accepted 0x13: %v", err)
+	}
+	if _, err := Build(NewMemoryStore(), top, BuildOptions{Chunking: smallChunks(t), Hash: HashAlg(0x1e)}); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Build accepted 0x1e: %v", err)
+	}
+	// Builder.Finish refuses a target from the other algorithm.
+	sha256File := must[Target](t)(NewBuilder(NewMemoryStore(), smallChunks(t)).FileFromBytes([]byte("abc")))
+	if _, err := builder.Finish(sha256File, ExtraData{}); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("SHA3-512 builder finished a SHA-256 target: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package scionic
 
 import (
 	"crypto/sha256"
+	"crypto/sha3"
 	"encoding/binary"
 )
 
@@ -15,16 +16,33 @@ import (
 // lists that the library refuses to make, such as a folder that is out of
 // order on purpose, the way an author with code of his own could.
 
-type oracleHash = [32]byte
+type oracleHash = Hash
+
+func oracleDigest(alg HashAlg, parts ...[]byte) oracleHash {
+	switch alg {
+	case HashAlgSHA256:
+		hasher := sha256.New()
+		for _, part := range parts {
+			hasher.Write(part)
+		}
+		var out [sha256.Size]byte
+		hasher.Sum(out[:0])
+		return HashFromSHA256(out)
+	case HashAlgSHA3_512:
+		hasher := sha3.New512()
+		for _, part := range parts {
+			hasher.Write(part)
+		}
+		var out [64]byte
+		hasher.Sum(out[:0])
+		return HashFromSHA3_512(out)
+	default:
+		panic("unsupported oracle hash algorithm")
+	}
+}
 
 func oracleSHA(parts ...[]byte) oracleHash {
-	hasher := sha256.New()
-	for _, part := range parts {
-		hasher.Write(part)
-	}
-	var out oracleHash
-	hasher.Sum(out[:0])
-	return out
+	return oracleDigest(HashAlgSHA256, parts...)
 }
 
 func be16(value int) []byte    { return binary.BigEndian.AppendUint16(nil, uint16(value)) }
@@ -47,11 +65,15 @@ type oracleItem struct {
 }
 
 func oracleItemOf(content []byte) oracleItem {
-	return oracleItem{hash: oracleSHA(content), length: uint32(len(content))}
+	return oracleItemOfAlg(HashAlgSHA256, content)
+}
+
+func oracleItemOfAlg(alg HashAlg, content []byte) oracleItem {
+	return oracleItem{hash: oracleDigest(alg, content), length: uint32(len(content))}
 }
 
 func (i oracleItem) bytes() []byte {
-	return joined(i.hash[:], be32(i.length))
+	return joined(i.hash.Bytes(), be32(i.length))
 }
 
 // oracleValue is one named value of extra data.
@@ -79,7 +101,7 @@ func oracleFolder(name string, hash oracleHash, size uint64) oracleEntry {
 }
 
 func (e oracleEntry) bytes() []byte {
-	return joined([]byte{e.kind}, be64(e.size), e.hash[:], be16(len(e.name)), e.name, oracleExtraBytes(e.extra))
+	return joined([]byte{e.kind}, be64(e.size), e.hash.Bytes(), be16(len(e.name)), e.name, oracleExtraBytes(e.extra))
 }
 
 func oracleExtraBytes(extra []oracleValue) []byte {
@@ -116,6 +138,26 @@ func oracleItemsOf(items []ChunkRef) []oracleItem {
 	return out
 }
 
+func oracleAlgFromItems(items []oracleItem, carried []oracleCarried) HashAlg {
+	if len(items) > 0 && items[0].hash.Alg().Valid() {
+		return items[0].hash.Alg()
+	}
+	if len(carried) > 0 && carried[0].node.hash.Alg().Valid() {
+		return carried[0].node.hash.Alg()
+	}
+	return HashAlgSHA256
+}
+
+func oracleAlgFromEntries(entries []oracleEntry, carried []oracleCarried) HashAlg {
+	if len(entries) > 0 && entries[0].hash.Alg().Valid() {
+		return entries[0].hash.Alg()
+	}
+	if len(carried) > 0 && carried[0].node.hash.Alg().Valid() {
+		return carried[0].node.hash.Alg()
+	}
+	return HashAlgSHA256
+}
+
 // oracleNode is a node of a list's tree: its hash, and the bytes of content
 // under it.
 type oracleNode struct {
@@ -126,6 +168,7 @@ type oracleNode struct {
 // oracleLeaves is a list as its tree sees it: a leaf for each item, and for
 // a folder each entry's name.
 type oracleLeaves struct {
+	alg HashAlg
 	// forkMark is 0x01 for a file's tree, 0x03 for a folder's.
 	forkMark byte
 	nodes    []oracleNode
@@ -133,17 +176,25 @@ type oracleLeaves struct {
 }
 
 func oracleFileLeaves(items []oracleItem) oracleLeaves {
-	leaves := oracleLeaves{forkMark: 0x01}
+	return oracleFileLeavesWith(oracleAlgFromItems(items, nil), items)
+}
+
+func oracleFileLeavesWith(alg HashAlg, items []oracleItem) oracleLeaves {
+	leaves := oracleLeaves{alg: alg, forkMark: 0x01}
 	for _, item := range items {
-		leaves.nodes = append(leaves.nodes, oracleNode{oracleSHA([]byte{0x00}, item.bytes()), uint64(item.length)})
+		leaves.nodes = append(leaves.nodes, oracleNode{oracleDigest(alg, []byte{0x00}, item.bytes()), uint64(item.length)})
 	}
 	return leaves
 }
 
 func oracleFolderLeaves(entries []oracleEntry) oracleLeaves {
-	leaves := oracleLeaves{forkMark: 0x03}
+	return oracleFolderLeavesWith(oracleAlgFromEntries(entries, nil), entries)
+}
+
+func oracleFolderLeavesWith(alg HashAlg, entries []oracleEntry) oracleLeaves {
+	leaves := oracleLeaves{alg: alg, forkMark: 0x03}
 	for _, entry := range entries {
-		leaves.nodes = append(leaves.nodes, oracleNode{oracleSHA([]byte{0x02}, entry.bytes()), entry.size})
+		leaves.nodes = append(leaves.nodes, oracleNode{oracleDigest(alg, []byte{0x02}, entry.bytes()), entry.size})
 		leaves.names = append(leaves.names, entry.name)
 	}
 	return leaves
@@ -173,13 +224,13 @@ func (l oracleLeaves) node(offset, width int) oracleNode {
 	half := oracleLeftHalf(width)
 	left := l.node(offset, half)
 	right := l.node(offset+half, width-half)
-	return oracleFork(l.forkMark, left, uint64(half), right, uint64(width-half), l.firstName(offset+half))
+	return oracleFork(l.alg, l.forkMark, left, uint64(half), right, uint64(width-half), l.firstName(offset+half))
 }
 
-// top gives the node on top of the list. An empty list has 32 zero bytes.
+// top gives the node on top of the list. An empty list has L zero bytes.
 func (l oracleLeaves) top() oracleNode {
 	if len(l.nodes) == 0 {
-		return oracleNode{}
+		return oracleNode{hash: ZeroHash(l.alg)}
 	}
 	return l.node(0, len(l.nodes))
 }
@@ -215,28 +266,36 @@ func (l oracleLeaves) collect(offset, width, start, end int, out *[]oracleCarrie
 	}
 }
 
-func oracleFork(mark byte, left oracleNode, leftItems uint64, right oracleNode, rightItems uint64, name []byte) oracleNode {
+func oracleFork(alg HashAlg, mark byte, left oracleNode, leftItems uint64, right oracleNode, rightItems uint64, name []byte) oracleNode {
 	if mark != 0x03 {
 		name = nil
 	}
-	hash := oracleSHA([]byte{mark},
-		left.hash[:], be64(left.size), be64(leftItems),
-		right.hash[:], be64(right.size), be64(rightItems),
+	hash := oracleDigest(alg, []byte{mark},
+		left.hash.Bytes(), be64(left.size), be64(leftItems),
+		right.hash.Bytes(), be64(right.size), be64(rightItems),
 		name)
 	return oracleNode{hash, left.size + right.size}
 }
 
 // oracleFileHash gives a file's hash and size, from its list.
 func oracleFileHash(items []oracleItem) oracleNode {
-	top := oracleFileLeaves(items).top()
-	return oracleNode{oracleSHA([]byte{0x10}, be64(uint64(len(items))), be64(top.size), top.hash[:]), top.size}
+	return oracleFileHashWith(oracleAlgFromItems(items, nil), items)
+}
+
+func oracleFileHashWith(alg HashAlg, items []oracleItem) oracleNode {
+	top := oracleFileLeavesWith(alg, items).top()
+	return oracleNode{oracleDigest(alg, []byte{0x10}, be64(uint64(len(items))), be64(top.size), top.hash.Bytes()), top.size}
 }
 
 // oracleFolderHash gives a folder's hash and size, from its list as it is
 // given: nothing is sorted, and nothing is checked.
 func oracleFolderHash(entries []oracleEntry) oracleNode {
-	top := oracleFolderLeaves(entries).top()
-	return oracleNode{oracleSHA([]byte{0x11}, be64(uint64(len(entries))), be64(top.size), top.hash[:]), top.size}
+	return oracleFolderHashWith(oracleAlgFromEntries(entries, nil), entries)
+}
+
+func oracleFolderHashWith(alg HashAlg, entries []oracleEntry) oracleNode {
+	top := oracleFolderLeavesWith(alg, entries).top()
+	return oracleNode{oracleDigest(alg, []byte{0x11}, be64(uint64(len(entries))), be64(top.size), top.hash.Bytes()), top.size}
 }
 
 func oracleFileListBytes(items []oracleItem) []byte {
@@ -258,7 +317,7 @@ func oracleFolderListBytes(entries []oracleEntry) []byte {
 // oracleRecordBytes gives a record's bytes. Its hash is the root. The
 // totals are the chunks, the chunks' bytes and the lists' bytes.
 func oracleRecordBytes(kind byte, size uint64, hash oracleHash, totals [3]uint64, extra []oracleValue) []byte {
-	return joined([]byte{0x20, kind}, be64(size), hash[:], be64(totals[0]), be64(totals[1]), be64(totals[2]), oracleExtraBytes(extra))
+	return joined([]byte{0x20, hash.Alg().Code(), kind}, be64(size), hash.Bytes(), be64(totals[0]), be64(totals[1]), be64(totals[2]), oracleExtraBytes(extra))
 }
 
 // oracleChunkingTag gives the extra data of a record that says only how the
@@ -276,9 +335,10 @@ func oracleFileBranchFrame(items []oracleItem, start, end int) []byte {
 // oracleFileBranchFrameAs gives a file-branch frame from its parts, whatever
 // they say.
 func oracleFileBranchFrameAs(count, start uint64, shown []oracleItem, carried []oracleCarried) []byte {
-	out := joined([]byte{0x23}, be64(count), be64(start), be32(uint32(len(shown))), oracleFileListBytes(shown), be16(len(carried)))
+	alg := oracleAlgFromItems(shown, carried)
+	out := joined([]byte{0x23, alg.Code()}, be64(count), be64(start), be32(uint32(len(shown))), oracleFileListBytes(shown), be16(len(carried)))
 	for _, node := range carried {
-		out = joined(out, node.node.hash[:], be64(node.node.size))
+		out = joined(out, node.node.hash.Bytes(), be64(node.node.size))
 	}
 	return out
 }
@@ -292,9 +352,10 @@ func oracleFolderBranchFrame(entries []oracleEntry, start, end int) []byte {
 // oracleFolderBranchFrameAs gives a folder-branch frame from its parts, whatever
 // they say.
 func oracleFolderBranchFrameAs(count, start uint64, shown []oracleEntry, carried []oracleCarried) []byte {
-	out := joined([]byte{0x24}, be64(count), be64(start), be32(uint32(len(shown))), oracleFolderListBytes(shown), be16(len(carried)))
+	alg := oracleAlgFromEntries(shown, carried)
+	out := joined([]byte{0x24, alg.Code()}, be64(count), be64(start), be32(uint32(len(shown))), oracleFolderListBytes(shown), be16(len(carried)))
 	for _, node := range carried {
-		out = joined(out, node.node.hash[:], be64(node.node.size), be16(len(node.name)), node.name)
+		out = joined(out, node.node.hash.Bytes(), be64(node.node.size), be16(len(node.name)), node.name)
 	}
 	return out
 }

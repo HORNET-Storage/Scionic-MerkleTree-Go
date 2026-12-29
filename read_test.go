@@ -230,7 +230,7 @@ func TestAPathIsFoundOrItIsNot(t *testing.T) {
 			t.Fatalf("%q was looked up", path)
 		}
 	}
-	if _, _, err := Lookup(store, RootOfRecord([]byte("no such tree")), "readme.txt"); err == nil {
+	if _, _, err := Lookup(store, RootOfRecord(HashAlgSHA256, []byte("no such tree")), "readme.txt"); err == nil {
 		t.Fatal("a path was looked up in a tree that is not held")
 	}
 }

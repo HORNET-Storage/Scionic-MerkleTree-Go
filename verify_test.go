@@ -143,13 +143,13 @@ func fileByHand(t *testing.T, store Store, chunks ...[]byte) Target {
 	t.Helper()
 	var items []ChunkRef
 	for _, chunk := range chunks {
-		item := must[ChunkRef](t)(ChunkRefOf(chunk))
+		item := must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, chunk))
 		if err := store.Put(StoredChunk, item.Hash, chunk); err != nil {
 			t.Fatal(err)
 		}
 		items = append(items, item)
 	}
-	list := must[*FileList](t)(NewFileList(items))
+	list := must[*FileList](t)(NewFileList(HashAlgSHA256, items))
 	if err := store.Put(StoredFileList, list.Hash(), list.Encode()); err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +215,8 @@ func TestAChunkCannotBeListedWithTwoLengths(t *testing.T) {
 	store := NewMemoryStore()
 	whole := corpusBytes("whole", 16)
 	right := fileByHand(t, store, whole)
-	item := must[ChunkRef](t)(ChunkRefOf(whole))
-	shorter := must[*FileList](t)(NewFileList([]ChunkRef{{Hash: item.Hash, Length: 15}}))
+	item := must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, whole))
+	shorter := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{{Hash: item.Hash, Length: 15}}))
 	store.Put(StoredFileList, shorter.Hash(), shorter.Encode())
 	// The chunk is held with 16 bytes, so a list that gives it 15 is wrong
 	// on its own, and wrong beside a list that gives it 16.
@@ -233,7 +233,7 @@ func TestAChunkCannotBeListedWithTwoLengths(t *testing.T) {
 	}
 	// Without the chunk's bytes, two lists that disagree are still refused.
 	bare := NewMemoryStore()
-	for _, list := range []*FileList{shorter, must[*FileList](t)(NewFileList([]ChunkRef{item}))} {
+	for _, list := range []*FileList{shorter, must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{item}))} {
 		bare.Put(StoredFileList, list.Hash(), list.Encode())
 	}
 	builder := NewBuilder(bare, smallChunks(t))
@@ -246,7 +246,7 @@ func TestAChunkCannotBeListedWithTwoLengths(t *testing.T) {
 func TestATreeIsCheckedByItsRootAndByNothingElse(t *testing.T) {
 	store, root := sampleTree(t)
 	// A root that the store has no record for.
-	unknown := RootOfRecord([]byte("nothing is kept under this"))
+	unknown := RootOfRecord(HashAlgSHA256, []byte("nothing is kept under this"))
 	_, err := Verify(store, unknown)
 	var told *Error
 	if !errors.Is(err, ErrMissing) || !errors.As(err, &told) || told.What != "the record of" {

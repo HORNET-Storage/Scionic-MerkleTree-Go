@@ -62,7 +62,7 @@ func (s *trickyStore) Remove(kind Stored, hash Hash) error {
 const linkNow = "a link now, where a file or a folder was when the build began"
 
 func holdsChunk(store *MemoryStore, content []byte) bool {
-	held, _ := store.Has(StoredChunk, HashOf(content))
+	held, _ := store.Has(StoredChunk, SHA256(content))
 	return held
 }
 
@@ -173,7 +173,7 @@ func TestNothingIsWrittenThroughALinkThatTakesANewFoldersPlace(t *testing.T) {
 		watched storedKey
 	}{
 		{"held", storedKey{StoredFolderList, folder.Hash}},
-		{"waiting", storedKey{StoredChunk, HashOf(last)}},
+		{"waiting", storedKey{StoredChunk, SHA256(last)}},
 	} {
 		dest := filepath.Join(temp, "dest-"+moment.what)
 		dir, moved := filepath.Join(dest, "z-dir"), filepath.Join(dest, "moved")

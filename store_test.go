@@ -9,11 +9,24 @@ import (
 
 func TestAStoreKeepsEachKindApartAndEachThingOnce(t *testing.T) {
 	store := NewMemoryStore()
-	hash := HashOf([]byte("x"))
+	hash := SHA256([]byte("x"))
 	for range 2 {
 		if err := store.Put(StoredChunk, hash, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	hash512 := SHA3_512([]byte("x"))
+	if err := store.Put(StoredChunk, hash512, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if store.Count(StoredChunk) != 2 || store.Bytes(StoredChunk) != 2 {
+		t.Fatal("SHA-256 and SHA3-512 entries were not kept separately")
+	}
+	if !slices.Equal(store.Hashes(StoredChunk), []Hash{hash, hash512}) {
+		t.Fatal("the hashes were not sorted canonically")
+	}
+	if err := store.Remove(StoredChunk, hash512); err != nil {
+		t.Fatal(err)
 	}
 	if store.Count(StoredChunk) != 1 || store.Bytes(StoredChunk) != 1 {
 		t.Fatal("the chunk is not kept once")
@@ -47,7 +60,7 @@ func TestAStoreKeepsEachKindApartAndEachThingOnce(t *testing.T) {
 func TestAStoreKeepsItsOwnCopy(t *testing.T) {
 	store := NewMemoryStore()
 	content := []byte("lent")
-	hash := HashOf(content)
+	hash := SHA256(content)
 	if err := store.Put(StoredChunk, hash, content); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +69,7 @@ func TestAStoreKeepsItsOwnCopy(t *testing.T) {
 		t.Fatalf("the store kept the caller's bytes: %q", kept)
 	}
 	// No bytes are kept as no bytes, and are found.
-	empty := HashOf(nil)
+	empty := SHA256(nil)
 	if err := store.Put(StoredFileList, empty, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +97,7 @@ func (s plainStore) Remove(kind Stored, hash Hash) error {
 
 func TestAStoreNeedsNoMoreThanThreeMethods(t *testing.T) {
 	store := plainStore{NewMemoryStore()}
-	hash := HashOf([]byte("abc"))
+	hash := SHA256([]byte("abc"))
 	if held, err := storeHas(store, StoredChunk, hash); held || err != nil {
 		t.Fatal(held, err)
 	}
@@ -130,7 +143,7 @@ func TestAStoreThatSaysHowLongAThingIsIsNotReadToSeeWhatItHolds(t *testing.T) {
 		t.Fatalf("the store was read %d times to see what it holds", read)
 	}
 	// And it is still asked rightly.
-	hash := HashOf([]byte("not there"))
+	hash := SHA256([]byte("not there"))
 	if held, err := storeHas(store, StoredChunk, hash); held || err != nil {
 		t.Fatal(held, err)
 	}
@@ -141,7 +154,7 @@ func TestAStoreThatSaysHowLongAThingIsIsNotReadToSeeWhatItHolds(t *testing.T) {
 
 func TestWhatIsReadFromAStoreIsCheckedBeforeItIsUsed(t *testing.T) {
 	store := NewMemoryStore()
-	item, err := ChunkRefOf([]byte("right"))
+	item, err := ChunkRefOf(HashAlgSHA256, []byte("right"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,11 +199,11 @@ func TestWhatIsReadFromAStoreIsCheckedBeforeItIsUsed(t *testing.T) {
 		t.Fatal(kept, held, err)
 	}
 	// A list kept under another list's hash.
-	list, err := NewFileList([]ChunkRef{item})
+	list, err := NewFileList(HashAlgSHA256, []ChunkRef{item})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := NewFileList([]ChunkRef{item, item})
+	other, err := NewFileList(HashAlgSHA256, []ChunkRef{item, item})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +231,7 @@ func TestWhatIsReadFromAStoreIsCheckedBeforeItIsUsed(t *testing.T) {
 		t.Fatal("a folder was read as a file")
 	}
 	// A record kept under another root.
-	root := RootOfRecord([]byte("one"))
+	root := RootOfRecord(HashAlgSHA256, []byte("one"))
 	put(StoredRecord, root.Hash(), []byte("two"))
 	if _, err := loadRecord(store, root); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("a record under another root: %v", err)
@@ -250,7 +263,7 @@ func (s *lendingStore) Lend(kind Stored, hash Hash, with func([]byte) error) (bo
 }
 
 func TestAStoreIsHeldToWhatLendingPromises(t *testing.T) {
-	item, err := ChunkRefOf([]byte("right"))
+	item, err := ChunkRefOf(HashAlgSHA256, []byte("right"))
 	if err != nil {
 		t.Fatal(err)
 	}

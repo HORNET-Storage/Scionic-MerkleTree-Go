@@ -125,7 +125,7 @@ func asItIs(peer *StreamPeer) *StreamPeer { return peer }
 
 func TestTwoEndsNeverWaitForEachOtherOnAConnectionThatHoldsNothing(t *testing.T) {
 	// A round of this tree's fetch asks for 60 lists, and they are sent
-	// ahead of their answers, 55 of them at once.
+	// ahead of their answers, 53 of them at once.
 	source, root := manySmallFiles(t, 60)
 	connections := map[string]func() (client, server io.ReadWriteCloser){
 		"net.Pipe": func() (io.ReadWriteCloser, io.ReadWriteCloser) { return net.Pipe() },
@@ -189,17 +189,17 @@ func TestRequestsCanBeSentOneAtATime(t *testing.T) {
 		}
 		return most
 	}
-	// A request for a list takes 37 bytes, and one for chunks 49.
-	if most := longest(sent(0)); most != 49 {
+	// A request for a list takes 38 bytes, and one for chunks 50.
+	if most := longest(sent(0)); most != 50 {
 		t.Fatalf("with nothing sent ahead, %d bytes went out at once", most)
 	}
-	if most := longest(sent(-1)); most != 49 {
+	if most := longest(sent(-1)); most != 50 {
 		t.Fatalf("with less than nothing sent ahead, %d bytes went out at once", most)
 	}
-	if most := longest(sent(100)); most > 100 || most < 74 {
+	if most := longest(sent(100)); most > 100 || most < 76 {
 		t.Fatalf("with 100 bytes sent ahead, %d bytes went out at once", most)
 	}
-	if most := longest(sent(1 << 30)); most > RequestsAheadBytes || most < RequestsAheadBytes-49 {
+	if most := longest(sent(1 << 30)); most > RequestsAheadBytes || most < RequestsAheadBytes-50 {
 		t.Fatalf("with everything sent ahead, %d bytes went out at once", most)
 	}
 }

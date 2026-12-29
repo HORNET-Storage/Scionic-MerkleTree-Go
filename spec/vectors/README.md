@@ -15,16 +15,17 @@ A file is its parts, joined. A file with no parts has no bytes.
 
 ## What is in it
 
-- **`trees`:** whole trees. Each has a name, the way it was chunked (`chunking`), the record's other extra values (`extra`), and what is on top (`top`): a file as its parts, or a folder as its entries, each with a name, its own extra values if it has any, and a file or folder under it. An extra value is given as text.
+- **`trees`:** whole trees. Each has a name, the hash algorithm (`hash`, `"sha2-256"` or `"sha3-512"`), the way it was chunked (`chunking`), the record's other extra values (`extra`), and what is on top (`top`): a file as its parts, or a folder as its entries, each with a name, its own extra values if it has any, and a file or folder under it. An extra value is given as text.
   - A library builds the tree from that, and must arrive at the `root`, the `record`, the totals (`size`, `chunks`, `chunk_bytes`, `list_bytes`), every list in `lists` with its hash, size and bytes, and every chunk in `chunk_list` with its hash and length.
   - `lists` and `chunk_list` are in the order a bundle holds them: each after what names it. The bundle itself is given by its length and its SHA-256.
-- **`branches`:** parts of the tree named `folder`, as they are shown. Each gives the file or folder it is a part of (`of`), the items shown (`start` up to `end`), and the `frame`. A library makes the same frame, and checks it against `of`. For a file, the branch starts at byte `starts_at_byte`.
+- **`branches`:** parts of the tree named in `tree`, as they are shown. Each gives the file or folder it is a part of (`of`, with `kind`, `alg`, `hash`, `size`), the items shown (`start` up to `end`), and the `frame`. A library makes the same frame, and checks it against `of`. For a file, the branch starts at byte `starts_at_byte`.
 - **`names`:** one name of a folder, as it is answered. `found` says whether the folder has the name. Either way the frame proves it.
-- **`answers`:** requests, and the frames that the holder of the tree named `folder` answers with.
+- **`answers`:** requests, and the frames that the holder of the tree named in `tree` answers with.
 - **`connection`:** three of those requests as they are sent on a connection, and everything that comes back.
 - **`refused`:** bytes that must be refused. `as` says what they are offered as:
-  - `record`, `file-list`, `folder-list`, `request`, `frame`: reading them is an error.
-  - `file-list-chunking`: the list reads, and does not fit the way of chunking in `chunking`.
+  - `record`, `request`, `frame`: reading them is an error.
+  - `file-list`, `folder-list`: reading them under `alg` is an error.
+  - `file-list-chunking`: the list reads under `alg`, and does not fit the way of chunking in `chunking`.
   - `file-branch`, `folder-branch`: reading the branch, or checking it against the file or folder in `against`, is an error.
   - `folder-name`: the branch is offered as the answer for `name` in the folder in `against`, and is no answer for it.
   - `root`: `text` is no root.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // The example is run, so that it cannot fall behind the library: a folder
@@ -66,7 +66,7 @@ func TestAFolderGoesItsWholeWayRound(t *testing.T) {
 func TestTheStoreOnDiskKeepsAndGivesBack(t *testing.T) {
 	store := &dirStore{dir: t.TempDir()}
 	content := []byte("a chunk")
-	hash := scionic.HashOf(content)
+	hash := scionic.SHA256(content)
 	if _, found, err := store.Get(scionic.StoredChunk, hash); err != nil || found {
 		t.Fatal(found, err)
 	}

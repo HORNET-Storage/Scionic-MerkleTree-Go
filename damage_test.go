@@ -88,11 +88,11 @@ func TestDamageIsRemovedWhenAskedAndAFetchMakesTheTreeWhole(t *testing.T) {
 func TestAListThatLiesAboutAChunkCannotCostAStoreTheChunk(t *testing.T) {
 	// A sound chunk of 16 bytes, and a file's list that gives it 15.
 	whole := corpusBytes("sound", 16)
-	item := must[ChunkRef](t)(ChunkRefOf(whole))
-	lying := must[*FileList](t)(NewFileList([]ChunkRef{{Hash: item.Hash, Length: 15}}))
+	item := must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, whole))
+	lying := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{{Hash: item.Hash, Length: 15}}))
 	totals := Totals{Chunks: 1, ChunkBytes: 15, ListBytes: 36}
 	record := must[*Record](t)(NewRecord(lying.Target(), totals, smallChunks(t), ExtraData{}))
-	root := RootOfRecord(record.Encode())
+	root := RootOfRecord(HashAlgSHA256, record.Encode())
 	forger := NewMemoryStore()
 	forger.Put(StoredRecord, root.Hash(), record.Encode())
 	forger.Put(StoredFileList, lying.Hash(), lying.Encode())

@@ -1,4 +1,4 @@
-![nostr Badge](https://img.shields.io/badge/nostr-8e30eb?style=flat) ![Go Badge](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white) <img src="https://static.wixstatic.com/media/e9326a_3823e7e6a7e14488954bb312d11636da~mv2.png" height="20"> [![CI](https://github.com/HORNET-Storage/Scionic-MerkleTree-Go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HORNET-Storage/Scionic-MerkleTree-Go/actions/workflows/ci.yml) [![codecov](https://codecov.io/gh/HORNET-Storage/Scionic-Merkle-Tree/graph/badge.svg?token=1UBLJ1YYFI)](https://codecov.io/gh/HORNET-Storage/Scionic-Merkle-Tree) ![Version](https://img.shields.io/badge/version-2.5.6-blue) ![Go 1.26+](https://img.shields.io/badge/go-1.26%2B-00ADD8) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![nostr Badge](https://img.shields.io/badge/nostr-8e30eb?style=flat) ![Go Badge](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white) <img src="https://static.wixstatic.com/media/e9326a_3823e7e6a7e14488954bb312d11636da~mv2.png" height="20"> [![CI](https://github.com/HORNET-Storage/Scionic-MerkleTree-Go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HORNET-Storage/Scionic-MerkleTree-Go/actions/workflows/ci.yml) [![codecov](https://codecov.io/gh/HORNET-Storage/Scionic-Merkle-Tree/graph/badge.svg?token=1UBLJ1YYFI)](https://codecov.io/gh/HORNET-Storage/Scionic-Merkle-Tree) ![Version](https://img.shields.io/badge/version-3.0.0-blue) ![Go 1.26+](https://img.shields.io/badge/go-1.26%2B-00ADD8) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 # Scionic Merkle Trees
 
@@ -8,7 +8,7 @@ We've designed a [new type of Merkle DAG/Merkle Tree hybrid](https://www.hornet.
 
 ![Comparison of Many Merklized Forms. Numbered chunks and Negentropy symbiosis: Scionic Merkle Trees only. Folder storage support: IPFS Merkle DAGs and Scionic Merkle Trees. Chunked parent leaves: Scionic Merkle Trees and Classic Merkle Trees.](docs/pictures/merklized-forms.png)
 
-This repository is the **Go implementation**, at **version 2.5.6**. The Scionic tree format is specified in [`spec/FORMAT.md`](spec/FORMAT.md). The Rust library is the reference for it, and this library is held to the same test vectors, under [`spec/`](spec), byte for byte.
+This repository is the **Go implementation**, at **version 3.0.0**. The Scionic tree format is specified in [`spec/FORMAT.md`](spec/FORMAT.md). The Rust library is the reference for it, and this library is held to the same test vectors, under [`spec/`](spec), byte for byte.
 
 Scionic Merkle Trees maintain the advantages of IPFS Merkle DAGs with the slim Merkle Branches of Classic Merkle Trees, while providing LeafSync as a new feature that complements any set reconciliation system (IBLTs, negentropy, et al.). In plant grafting, the "Scion" is the upper part of the plant, chosen for its desirable fruits or flowers; it's grafted onto another plant's base to grow together. In a similar vein, the Scionic Merkle Tree was born from grafting together Merkle Trees and Merkle DAGs. This process emphasizes why we use the term "Scion" for the Scionic Merkle Trees: it symbolizes the digital grafting of these two similar data structures, combining their strengths into one piece of software.
 
@@ -17,7 +17,7 @@ Scionic Merkle Trees maintain the advantages of IPFS Merkle DAGs with the slim M
 - [Scionic Merkle Trees: The Best of Both Worlds](#scionic-merkle-trees-the-best-of-both-worlds)
 - [Scionic Merkle Branch Statistics](#scionic-merkle-branch-statistics)
 - [Syncing by File Hash and Chunk Number](#syncing-by-file-hash-and-chunk-number)
-- [What's New in 2.5.6](#whats-new-in-256)
+- [What's New in 3.0.0](#whats-new-in-300)
 - [Documentation](#documentation)
   - [Install](#install)
   - [Quick Start](#quick-start)
@@ -72,7 +72,7 @@ Chunk sizes are bounded: more than 512 KiB, 2 MiB on average, and 8 MiB at most,
 
 A hash covers what a thing is, and never where it sits:
 
-- **A chunk's hash** is the SHA-256 of its bytes, and nothing else.
+- **A chunk's hash** is the digest of its bytes (SHA-256 by default, or SHA3-512), and nothing else.
 - **A file's hash** covers the ordered list of its chunks. It does not cover the file's name.
 - **A folder's hash** covers its entries: each name with the hash under it. It does not cover the folder's own name.
 
@@ -99,25 +99,25 @@ A folder's entries are sorted by name, and every fork of the folder's Merkle tre
 
 ## Scionic Merkle Branch Statistics
 
-*Comparing the size of a Scionic Merkle Branch to the whole parent leaf that a Merkle DAG has you download.* These are bytes on the wire in version 2.5.6, measured by [`examples/proofsizes`](examples/proofsizes). The tests hold this table to that program.
+*Comparing the size of a Scionic Merkle Branch to the whole parent leaf that a Merkle DAG has you download.* These are bytes on the wire in version 3.0.0 (with SHA-256), measured by [`examples/proofsizes`](examples/proofsizes). The tests hold this table to that program.
 
 **One file out of a folder**, proven by its name:
 
 | Entries in the folder | The whole folder listing | A Scionic branch | Smaller by |
 | ---: | ---: | ---: | ---: |
-| 10 | 610 bytes | 300 bytes | **2x** |
-| 1,000 | 61 KB | 648 bytes | **94x** |
-| 10,000 | 610 KB | 880 bytes | **693x** |
-| 1,000,000 | 61 MB | 1,228 bytes | **50,000x** |
+| 10 | 610 bytes | 301 bytes | **2x** |
+| 1,000 | 61 KB | 649 bytes | **94x** |
+| 10,000 | 610 KB | 881 bytes | **692x** |
+| 1,000,000 | 61 MB | 1,229 bytes | **50,000x** |
 
 **One chunk out of a file**, proven by its number:
 
 | Chunks in the file | About | The file's whole chunk list | A Scionic branch | Smaller by |
 | ---: | ---: | ---: | ---: | ---: |
-| 10 | 20 MB | 360 bytes | 219 bytes | **2x** |
-| 1,000 | 2 GB | 36 KB | 459 bytes | **78x** |
-| 10,000 | 20 GB | 360 KB | 619 bytes | **582x** |
-| 500,000 | 1 TB | 18 MB | 819 bytes | **22,000x** |
+| 10 | 20 MB | 360 bytes | 220 bytes | **2x** |
+| 1,000 | 2 GB | 36 KB | 460 bytes | **78x** |
+| 10,000 | 20 GB | 360 KB | 620 bytes | **581x** |
+| 500,000 | 1 TB | 18 MB | 820 bytes | **22,000x** |
 
 ```sh
 go run ./examples/proofsizes
@@ -148,32 +148,30 @@ A phone can read one file out of a tree of terabytes and hold almost nothing. Wh
 
 **Everything is verified on arrival.** Every answer is checked against a hash that has already been checked, all the way back to the root, before it is kept or passed on. Nothing is trusted because of who sent it.
 
-## What's New in 2.5.6
+## What's New in 3.0.0
 
-Version 2.5.6 is a new tree format, built for deduplication and for trees of a terabyte and more. It does not read trees made by 2.4.x, and the same folder has a different root than it had there.
+Version 3.0.0 introduces **CID-driven hash algorithm modularity** across both the Classic Merkle Tree inside every parent leaf and the entire Merkle DAG. It does not read trees made by 2.5.x, and records, branches, requests and bundles carry the algorithm explicitly.
 
-- **Deduplication comes first.** A chunk's hash covers its bytes alone and a file's hash covers its chunks alone. Names and chunk numbers moved into the parent. Earlier versions hashed a chunk's number into the chunk and a file's name into the file, so the same bytes had different hashes in different places.
-- **LeafSync numbers a file's chunks, not a tree's leaves.** Earlier versions numbered every leaf of a tree. It now asks for a file by its hash and for its chunks by their numbers within that file, which the file's hash covers. Set reconciliation is left with the small sets: the Merkle roots, and the file hashes that link to them.
-- **A folder has one place for each name,** so one branch proves that a name is in a folder, or that it is not.
-- **Hardened against forged data.** A made-up leaf, a file that comes back short, a chunk that belongs to another file, and a store that is tricked into handing back other bytes are each refused, and each has a test.
-- **Bounded memory and work.** Every request says how long its answer may be, a tree's record says how much the tree holds, and writing a tree out counts what it would create before it creates anything.
-- **Built for terabytes.** Building and verifying use every core, a file is never held in memory whole, a damaged chunk is named by its hash and fetched again on its own, and any byte range of a file can be read without the rest of it.
-- **Safe on disk.** A link is never followed, in building or in writing out, even when one is swapped in while the work is under way.
-- **A new API, in one package.** The `dag` package of 2.4.x, with `CreateDag`, `Dag` and the transmission packets, is replaced by `Build`, `Verify`, `Fetch`, `Serve` and `Remote`, in the package at the module's root.
+- **Two supported hash algorithms, selected by the root's CID multihash code.**
+  - **`sha2-256`** (`HashAlgSHA256`, multihash `0x12`, default): 32-byte digest, CIDv1 raw prefix `bafkrei...` (59 characters). Hardware-accelerated and universal.
+  - **`sha3-512`** (`HashAlgSHA3_512`, multihash `0x14`): 64-byte digest, CIDv1 raw prefix `bafkriq...` (110 characters). NIST Category 5 post-quantum collision and preimage security.
+- **One unified tree shape.** Both algorithms use the exact same left-complete Classic Merkle Tree, the same domain-separation marks (`0x00`/`0x01`/`0x02`/`0x03`/`0x10`/`0x11`/`0x20`), and the exact same `fastcdc-v1` chunk boundaries — only the hash function changes.
+- **Self-describing records, branches, requests and bundles.** Every `Record`, `FileBranch`, `FolderBranch` and `Request` carries its 1-byte multihash algorithm code (`0x12` or `0x14`), and bundles use magic `SCIONIC\x02`. Every tree is homogeneous under the algorithm named by its root CID, and cross-algorithm forgeries are refused at every layer.
+- **API additions.** `HashAlg` (`HashAlgSHA256`, `HashAlgSHA3_512`) is exported at the package root. `BuildOptions.Hash` and `NewBuilderWithHash` select the hash algorithm while `BuildOptions{}` and `NewBuilder` continue to default to `HashAlgSHA256`. `Node`, `ChunkRef.Leaf()` and `Entry.Leaf()` are exported so stores and indexers share the library's leaf hashing.
 
 # Documentation
 
 ## Install
 
 ```sh
-go get github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2@v2.5.6
+go get github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3@v3.0.0
 ```
 
 The package is named `scionic`, and it is the module's root:
 
 ```go
 import (
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 ```
 
@@ -195,7 +193,7 @@ import (
 	"fmt"
 	"log"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 func main() {
@@ -238,7 +236,7 @@ func main() {
 }
 ```
 
-A root is written as a CID that begins `bafkrei`. `Root` has a `String` method, `ParseRoot` reads one back, and only that one spelling of a root is read.
+A root is written as a CID that begins `bafkrei` (59 characters) for SHA-256 (default), or `bafkriq` (110 characters) when built with `BuildOptions{Hash: scionic.HashAlgSHA3_512}`. `Root` has a `String` method, `ParseRoot` reads one back, and only that one spelling of a root is read.
 
 ## Syncing Between Two Stores
 
@@ -252,7 +250,7 @@ import (
 	"fmt"
 	"log"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 func main() {
@@ -324,7 +322,7 @@ import (
 	"bufio"
 	"net"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // serveOnePeer is the side that holds the tree. It answers one peer's
@@ -405,7 +403,7 @@ import (
 	"log"
 	"os"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 func main() {
@@ -584,7 +582,7 @@ The exact rules are in [`spec/FORMAT.md`](spec/FORMAT.md), under "What a receive
 - **One file is chunked on one core,** because where a chunk ends decides where the next begins. That is about 6.0 GiB a second on the machine above. Hashing the chunks, which is the greater part of the work, uses every core.
 - **Fetching a tree and writing a tree out use one core each.** On the disks they were tried on, the disk was the slower part.
 - **Verifying or fetching a whole tree keeps a small record in memory for every different chunk,** so that each chunk is counted once: some tens of megabytes for a terabyte.
-- **A list is taken in whole.** A file's chunk list is 36 bytes a chunk, about 18 MB for each terabyte of the file, and a folder's listing has to fit in memory.
+- **A list is taken in whole.** A file's chunk list is 36 bytes a chunk for SHA-256 (68 bytes for SHA3-512), about 18 MB (or 34 MB) for each terabyte of the file, and a folder's listing has to fit in memory.
 - **A tree is built from a folder as the folder is while it is read.** If another program changes files in it meanwhile, the tree can hold a mix of old and new. It cannot be led outside the folder.
 - **Links, special files and file permissions are not stored.** An entry's extra data has room for a caller to record a mode.
 - **A responder that tells a peer which chunks of a file it holds looks into its store for each of them.** `Responder.Have(false)` switches that off for one that serves strangers.
@@ -595,7 +593,7 @@ The exact rules are in [`spec/FORMAT.md`](spec/FORMAT.md), under "What a receive
 ## Specification and Test Vectors
 
 - [`spec/FORMAT.md`](spec/FORMAT.md) is the format: what every hash covers, what a receiver checks, the bytes of every request and answer, and the limits.
-- [`spec/vectors/manifest.json`](spec/vectors/manifest.json) holds the shared vectors, which the Rust library makes and every implementation is held to, byte for byte: 7 whole trees with every one of their bytes, 9 branches of them, 8 lookups of a name, 12 requests with their answers, 3 exchanges on a connection, and 76 forged inputs that must be refused. [`spec/vectors/README.md`](spec/vectors/README.md) says how a library reads the file.
+- [`spec/vectors/manifest.json`](spec/vectors/manifest.json) holds the shared vectors, which the Rust library makes and every implementation is held to, byte for byte: 11 whole trees with every one of their bytes (7 SHA-256 and 4 SHA3-512), 12 branches of them, 11 lookups of a name, 16 requests with their answers, 3 exchanges on a connection, and 91 forged inputs that must be refused. [`spec/vectors/README.md`](spec/vectors/README.md) says how a library reads the file.
 - [`spec/fastcdc-vectors/manifest.json`](spec/fastcdc-vectors/manifest.json) pins where 11 files are chunked, and what each file hashes to.
 
 The files under `spec/` are the Rust library's, copied byte for byte. The tests check the vectors' own hash before they use them.
@@ -604,9 +602,9 @@ The files under `spec/` are the Rust library's, copied byte for byte. The tests 
 
 | Implementation | Version | |
 | --- | --- | --- |
-| Go, this repository | 2.5.6 | |
-| [Rust](https://github.com/HORNET-Storage/Scionic-MerkleTree-Rust) | 2.5.6 | The reference for the format. |
-| [Swift](https://github.com/HORNET-Storage/Scionic-MerkleTree-Swift) | 2.5.6 | |
+| Go, this repository | 3.0.0 | |
+| [Rust](https://github.com/HORNET-Storage/Scionic-MerkleTree-Rust) | 3.0.0 | The reference for the format. |
+| [Swift](https://github.com/HORNET-Storage/Scionic-MerkleTree-Swift) | 3.0.0 | |
 
 The three libraries are kept in step: one format, one set of vectors and one version number. A tree built by the Rust or the Swift library and one built by this library from the same folder have the same root, and each reads what the others write.
 

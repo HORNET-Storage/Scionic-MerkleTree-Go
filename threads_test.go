@@ -106,7 +106,7 @@ func (s refusingStore) Remove(kind Stored, hash Hash) error {
 
 func TestAChunkThatCannotBeKeptStopsTheFileWhoeverWasKeepingIt(t *testing.T) {
 	data := corpusBytes("threads-refused", 100_000)
-	refused := HashOf(data[64_000:64_016])
+	refused := SHA256(data[64_000:64_016])
 	for _, threads := range []int{1, 8} {
 		store := refusingStore{inner: NewMemoryStore(), refused: refused}
 		builder := NewBuilder(store, smallChunks(t)).Threads(threads)
@@ -142,7 +142,7 @@ func TestTheFailureThatIsToldIsTheOneThatHappened(t *testing.T) {
 		files[fmt.Sprintf("file-%02d", number)] = corpusBytes(fmt.Sprintf("failure-%d", number), 64)
 	}
 	folder := writeTree(t, files)
-	refused := HashOf(corpusBytes("failure-40", 64)[:16])
+	refused := SHA256(corpusBytes("failure-40", 64)[:16])
 	for _, workers := range []int{1, 2, 8} {
 		store := refusingStore{inner: NewMemoryStore(), refused: refused}
 		if _, err := Build(store, folder, BuildOptions{Chunking: smallChunks(t), Workers: workers}); !errors.Is(err, errWillNotKeep) {

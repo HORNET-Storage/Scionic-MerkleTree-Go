@@ -37,9 +37,9 @@ const (
 	// maxChunksPerAnswer is the most chunks that one answer sends.
 	maxChunksPerAnswer = 256
 	// branchFixedBytes is the bytes of a branch's frame that are there whatever it
-	// shows: its first byte, the list's count, the branch's start, how many
-	// items it shows, and how many nodes it carries.
-	branchFixedBytes = 23
+	// shows: its first byte, the hash algorithm byte, the list's count, the
+	// branch's start, how many items it shows, and how many nodes it carries.
+	branchFixedBytes = 24
 	// recentItems is how many items of lists a responder keeps between
 	// requests, for each of the three kinds it keeps, unless it is told
 	// otherwise. This many items of files' lists stand for about half a
@@ -87,14 +87,14 @@ func timesPlus(count uint64, each, more int) int {
 
 // folderBranchLimit is the longest frame that shows entries entries of a
 // folder.
-func folderBranchLimit(entries uint64) int {
-	return timesPlus(entries, MaxEntryBytes, branchFixedBytes+MaxCarriedNodes*(42+MaxNameBytes))
+func folderBranchLimit(alg HashAlg, entries uint64) int {
+	return timesPlus(entries, alg.MaxEntryBytes(), branchFixedBytes+MaxCarriedNodes*(alg.DigestLen()+10+MaxNameBytes))
 }
 
 // fileBranchLimit is the longest frame that shows items items of a file's
 // list.
-func fileBranchLimit(items uint64) int {
-	return timesPlus(items, ListItemBytes, branchFixedBytes+MaxCarriedNodes*40)
+func fileBranchLimit(alg HashAlg, items uint64) int {
+	return timesPlus(items, alg.ListItemBytes(), branchFixedBytes+MaxCarriedNodes*(alg.DigestLen()+8))
 }
 
 // mostChunksIn is the most chunks that length bytes of a file can lie in.
@@ -266,7 +266,7 @@ func (r *Responder) fileList(file Hash) (*FileList, error) {
 	if err != nil || !held {
 		return nil, err
 	}
-	list, err := DecodeFileList(kept)
+	list, err := DecodeFileList(file.Alg(), kept)
 	if err != nil || list.Hash() != file {
 		return nil, corrupt("a stored file's list", file)
 	}
@@ -293,7 +293,7 @@ func (r *Responder) openFile(file Hash) (*OpenFile, error) {
 			return nil, err
 		}
 		// Read and hashed once, for the list and for its tree.
-		decoded, err := DecodeOpenFile(kept)
+		decoded, err := DecodeOpenFile(file.Alg(), kept)
 		if err != nil || decoded.List().Hash() != file {
 			return nil, corrupt("a stored file's list", file)
 		}
@@ -311,7 +311,7 @@ func (r *Responder) openFolder(folder Hash) (*OpenFolder, error) {
 	if err != nil || !held {
 		return nil, err
 	}
-	open, err := DecodeOpenFolder(kept)
+	open, err := DecodeOpenFolder(folder.Alg(), kept)
 	if err != nil || open.List().Hash() != folder {
 		return nil, corrupt("a stored folder's list", folder)
 	}
@@ -391,7 +391,7 @@ func (r *Responder) Answer(request []byte, onFrame func(frame []byte) error) err
 		}
 		total := open.List().Count()
 		if total == 0 {
-			return onFrame(FolderBranchFrame(&FolderBranch{}))
+			return onFrame(FolderBranchFrame(&FolderBranch{alg: asked.Hash.Alg()}))
 		}
 		if asked.Start >= total {
 			return outOfRange()
@@ -649,16 +649,22 @@ type Remote struct {
 
 // OpenRemote asks the peer for the record of root, and checks it.
 func OpenRemote(peer Peer, root Root) (*Remote, error) {
+	if !root.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	frame, err := askOne(peer, RequestRecord(root), MaxRecordBytes)
 	if err != nil {
 		return nil, err
 	}
-	if RootOfRecord(frame) != root {
+	if RootOfRecord(root.Alg(), frame) != root {
 		return nil, hashMismatch("a record")
 	}
 	record, err := DecodeRecord(frame)
 	if err != nil {
 		return nil, err
+	}
+	if record.Alg() != root.Alg() {
+		return nil, invalid("a record uses another hash algorithm than its root")
 	}
 	return &Remote{peer: peer, root: root, record: record}, nil
 }
@@ -682,7 +688,10 @@ func (r *Remote) Entry(folder Target, name string) (Entry, bool, error) {
 	if err := folder.require(KindFolder); err != nil {
 		return Entry{}, false, err
 	}
-	frame, err := askOne(r.peer, RequestFolderName(folder.Hash, name), folderBranchLimit(1))
+	if err := folder.requireAlg(r.root.Alg()); err != nil {
+		return Entry{}, false, err
+	}
+	frame, err := askOne(r.peer, RequestFolderName(folder.Hash, name), folderBranchLimit(folder.Alg(), 1))
 	if err != nil {
 		return Entry{}, false, err
 	}
@@ -728,7 +737,10 @@ func (r *Remote) Entries(folder Target, start uint64, count uint32) (*Entries, e
 	if err := folder.require(KindFolder); err != nil {
 		return nil, err
 	}
-	frame, err := askOne(r.peer, RequestFolderBranch(folder.Hash, start, count), folderBranchLimit(uint64(count)))
+	if err := folder.requireAlg(r.root.Alg()); err != nil {
+		return nil, err
+	}
+	frame, err := askOne(r.peer, RequestFolderBranch(folder.Hash, start, count), folderBranchLimit(folder.Alg(), uint64(count)))
 	if err != nil {
 		return nil, err
 	}
@@ -760,6 +772,9 @@ func (r *Remote) Read(file Target, offset, length uint64, out io.Writer) error {
 	if err := file.require(KindFile); err != nil {
 		return err
 	}
+	if err := file.requireAlg(r.root.Alg()); err != nil {
+		return err
+	}
 	end := offset + length
 	if end < offset || end > file.Size {
 		return invalid("a stretch of bytes is outside the file")
@@ -767,7 +782,7 @@ func (r *Remote) Read(file Target, offset, length uint64, out io.Writer) error {
 	chunking := r.record.Chunking()
 	at := offset
 	for at < end {
-		frame, err := askOne(r.peer, RequestFileBytes(file.Hash, at, end-at), fileBranchLimit(mostChunksIn(chunking, end-at)))
+		frame, err := askOne(r.peer, RequestFileBytes(file.Hash, at, end-at), fileBranchLimit(file.Alg(), mostChunksIn(chunking, end-at)))
 		if err != nil {
 			return err
 		}
@@ -852,6 +867,9 @@ func (r *Remote) Read(file Target, offset, length uint64, out io.Writer) error {
 // is held to what the file's size allows.
 func (r *Remote) Have(file Target) (*HaveMap, error) {
 	if err := file.require(KindFile); err != nil {
+		return nil, err
+	}
+	if err := file.requireAlg(r.root.Alg()); err != nil {
 		return nil, err
 	}
 	chunking := r.record.Chunking()

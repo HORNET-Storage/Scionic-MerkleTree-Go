@@ -21,8 +21,8 @@ func TestTheExamplePrintsTheRootsThatTheRustLibrarysDoes(t *testing.T) {
 		megabytes int
 		printed   []string
 	}{
-		{8, []string{" 5 chunks\n", "root bafkreihlmar6at4go4edps64trfo7nmddh6i3lyd6ibuhiqwjvxohnorqu (74)\n"}},
-		{0, []string{" 0 chunks\n", "root bafkreihfnyssmxyxarhaixuy77kzg4u6dkyc55az74s5npkmsb3xdh6ryu (00)\n"}},
+		{8, []string{" 5 chunks\n", "root bafkreibcknnc6ar4ye2mepsav4t7myrjvmp3rzfls27jakebyresnkdgpa (74)\n"}},
+		{0, []string{" 0 chunks\n", "root bafkreihp6jc774ajjxdmvdogbfn527fuhyl7mup4tklxf77xgqwh2oz2bm (00)\n"}},
 	} {
 		var out bytes.Buffer
 		root, err := speed(sized.megabytes, folder, &out)

@@ -76,12 +76,12 @@ const (
 
 // BundleMagic is what starts a bundle: a tree written out as one stream of
 // frames.
-const BundleMagic = "SCIONIC\x01"
+const BundleMagic = "SCIONIC\x02"
 
 // MaxRequestBytes is the most bytes a request may take. The longest one asks
-// for a name in a folder: its first byte, the folder's hash, and the longest
-// name with its length.
-const MaxRequestBytes = 35 + MaxNameBytes
+// for a name in a folder: its first byte, the hash algorithm byte, the longest
+// hash (64 bytes), and the longest name with its length.
+const MaxRequestBytes = 1 + 1 + MaxDigestBytes + 2 + MaxNameBytes
 
 // readStepBytes is the most bytes that are set aside for a frame before they
 // have come. A stream that claims a long frame and then sends nothing costs
@@ -159,9 +159,9 @@ func RequestHave(file Hash) Request {
 
 // Encode gives the request's bytes.
 func (r Request) Encode() []byte {
-	out := make([]byte, 0, 49)
+	out := make([]byte, 0, 82)
 	out = append(out, byte(r.Kind))
-	out = append(out, r.Hash[:]...)
+	out = r.Hash.appendTagged(out)
 	switch r.Kind {
 	case AskFolderBranch, AskFileBranch, AskChunks:
 		out = binary.BigEndian.AppendUint64(out, r.Start)
@@ -180,7 +180,7 @@ func (r Request) Encode() []byte {
 // that no folder can hold, is refused here.
 func DecodeRequest(bytes []byte) (Request, error) {
 	r := reader{bytes: bytes, what: "a request"}
-	request := Request{Kind: RequestKind(r.u8()), Hash: r.hash()}
+	request := Request{Kind: RequestKind(r.u8()), Hash: r.taggedHash()}
 	if r.err != nil {
 		return Request{}, r.err
 	}

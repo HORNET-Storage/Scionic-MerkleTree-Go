@@ -24,7 +24,7 @@ import (
 	"strconv"
 	"time"
 
-	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v2"
+	scionic "github.com/HORNET-Storage/Scionic-MerkleTree-Go/v3"
 )
 
 // filler gives bytes that look random and cost little to make: a xorshift
@@ -62,8 +62,8 @@ func speed(megabytes int, folder string, out io.Writer) (scionic.Root, error) {
 	started = time.Now()
 	var mixed byte
 	for _, chunk := range chunks {
-		hash := scionic.HashOf(chunk)
-		mixed ^= hash[0]
+		hash := scionic.SHA256(chunk)
+		mixed ^= hash.Bytes()[0]
 	}
 	report(out, "hashed", started, len(data))
 

@@ -143,12 +143,12 @@ func TestRequestsAreSentAheadOfTheirAnswersAndNeverTooFar(t *testing.T) {
 			t.Fatalf("%d bytes of requests were sent ahead at once: %v", flight, sent.sizes)
 		}
 	}
-	if total != (33+4)*152+(45+4)*150 || total != len(sent.all) {
+	if total != (34+4)*152+(46+4)*150 || total != len(sent.all) {
 		t.Fatalf("%d bytes of requests were sent: %v", total, sent.sizes)
 	}
-	// 64 requests for lists take 2,368 bytes, so a round goes out in two
+	// 64 requests for lists take 2,432 bytes, so a round goes out in two
 	// flights, and the first holds as many requests as fit.
-	if !slices.Contains(sent.sizes, 55*37) || len(sent.sizes) >= 30 {
+	if !slices.Contains(sent.sizes, 53*38) || len(sent.sizes) >= 30 {
 		t.Fatalf("the requests went out as %v", sent.sizes)
 	}
 }
@@ -174,7 +174,7 @@ func TestAnAnswerIsItsFramesAndThenALengthOfZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := held.Encode()
-	unknown := RootOfRecord([]byte("nobody holds this"))
+	unknown := RootOfRecord(HashAlgSHA256, []byte("nobody holds this"))
 	end := []byte{0, 0, 0, 0}
 	// Nothing asked, nothing answered.
 	if answers, err := serveAll(source, nil); err != nil || len(answers) != 0 {

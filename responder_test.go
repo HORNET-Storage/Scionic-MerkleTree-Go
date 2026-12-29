@@ -118,11 +118,11 @@ func TestAFrameThatIsFilledAgainHoldsTheChunkAskedForAlone(t *testing.T) {
 	long := corpusBytes("frame-long", 4000)
 	short := corpusBytes("frame-short", 10)
 	for _, chunk := range [][]byte{long, short} {
-		if err := store.Put(StoredChunk, HashOf(chunk), chunk); err != nil {
+		if err := store.Put(StoredChunk, SHA256(chunk), chunk); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ask := func(chunk []byte) []byte { return RequestChunk(HashOf(chunk)).Encode() }
+	ask := func(chunk []byte) []byte { return RequestChunk(SHA256(chunk)).Encode() }
 	responder := NewResponder(store)
 	sent := func(request []byte, inside func() error) []byte {
 		t.Helper()
@@ -160,10 +160,10 @@ func TestAListReadWithItsTreeIsTheListReadAlone(t *testing.T) {
 	for _, count := range []int{0, 1, 2, 3, 5, 8, 13, 100} {
 		var items []ChunkRef
 		for number := range count {
-			items = append(items, must[ChunkRef](t)(ChunkRefOf(corpusBytes(fmt.Sprintf("chunk-%d", number), 16))))
+			items = append(items, must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, corpusBytes(fmt.Sprintf("chunk-%d", number), 16))))
 		}
-		list := must[*FileList](t)(NewFileList(items))
-		open := must[*OpenFile](t)(DecodeOpenFile(list.Encode()))
+		list := must[*FileList](t)(NewFileList(HashAlgSHA256, items))
+		open := must[*OpenFile](t)(DecodeOpenFile(HashAlgSHA256, list.Encode()))
 		if open.List().Hash() != list.Hash() || !bytes.Equal(open.List().Encode(), list.Encode()) {
 			t.Fatalf("%d chunks: the list read with its tree is another list", count)
 		}
@@ -177,7 +177,7 @@ func TestAListReadWithItsTreeIsTheListReadAlone(t *testing.T) {
 			}
 		}
 	}
-	file := must[*FileList](t)(NewFileList([]ChunkRef{must[ChunkRef](t)(ChunkRefOf([]byte("some bytes")))})).Target()
+	file := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{must[ChunkRef](t)(ChunkRefOf(HashAlgSHA256, []byte("some bytes")))})).Target()
 	entry := func(number int) Entry {
 		return plainEntry(t, fmt.Sprintf("name-%03d", number), file)
 	}
@@ -186,8 +186,8 @@ func TestAListReadWithItsTreeIsTheListReadAlone(t *testing.T) {
 		for number := range count {
 			entries = append(entries, entry(number))
 		}
-		list := must[*FolderList](t)(NewFolderList(entries))
-		open := must[*OpenFolder](t)(DecodeOpenFolder(list.Encode()))
+		list := must[*FolderList](t)(NewFolderList(HashAlgSHA256, entries))
+		open := must[*OpenFolder](t)(DecodeOpenFolder(HashAlgSHA256, list.Encode()))
 		if open.List().Hash() != list.Hash() || !bytes.Equal(open.List().Encode(), list.Encode()) {
 			t.Fatalf("%d entries: the list read with its tree is another list", count)
 		}
@@ -203,12 +203,12 @@ func TestAListReadWithItsTreeIsTheListReadAlone(t *testing.T) {
 	// Entries out of order are no list, read either way. A list's bytes are
 	// its entries' bytes, one after another.
 	unsorted := joined(
-		must[*FolderList](t)(NewFolderList([]Entry{entry(2)})).Encode(),
-		must[*FolderList](t)(NewFolderList([]Entry{entry(1)})).Encode())
-	if _, err := DecodeFolderList(unsorted); err == nil {
+		must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{entry(2)})).Encode(),
+		must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{entry(1)})).Encode())
+	if _, err := DecodeFolderList(HashAlgSHA256, unsorted); err == nil {
 		t.Fatal("entries out of order were read as a list")
 	}
-	if _, err := DecodeOpenFolder(unsorted); err == nil {
+	if _, err := DecodeOpenFolder(HashAlgSHA256, unsorted); err == nil {
 		t.Fatal("entries out of order were read as a list with its tree")
 	}
 }

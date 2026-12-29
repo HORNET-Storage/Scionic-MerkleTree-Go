@@ -1,7 +1,6 @@
 package scionic
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
 )
@@ -15,8 +14,8 @@ import (
 //
 // The rule, in full:
 //
-//   - a leaf stands for one item of the list: the caller hashes the item, and
-//     says how many bytes of file content it holds;
+//   - a leaf stands for one item of the list: the caller hashes the item with
+//     the tree's [HashAlg], and says how many bytes of file content it holds;
 //   - a fork joins two halves: its hash covers each half's hash, its size and
 //     the number of its items, and in a folder's tree the first name of its
 //     right half; its size is the two sizes added;
@@ -48,17 +47,22 @@ const (
 	folderTree
 )
 
-// node is a node of a list's tree: its hash, and the bytes of file content
-// under it. The zero node is what an empty list has in place of a tree.
-type node struct {
-	hash Hash
-	size uint64
+// Node is a node of a list's tree: its hash, and the bytes of file content
+// under it.
+type Node struct {
+	Hash Hash
+	Size uint64
+}
+
+// emptyListNode is what an empty list has in place of a tree for alg.
+func emptyListNode(alg HashAlg) Node {
+	return Node{Hash: ZeroHash(alg), Size: 0}
 }
 
 // leaf is one item of a list as its tree sees it: the item's leaf, and for a
 // folder's list the entry's name. A file's list has no names.
 type leaf struct {
-	node node
+	node Node
 	name string
 }
 
@@ -71,7 +75,7 @@ type leaf struct {
 // takes none. That way every byte of a branch is covered by the hash it is
 // held against.
 type carried struct {
-	node      node
+	node      Node
 	firstName string
 }
 
@@ -79,7 +83,7 @@ type carried struct {
 // list, to hold against the hash and size the list is known by, and how many
 // bytes of file content come before the first opened item.
 type shown struct {
-	top    node
+	top    Node
 	offset uint64
 }
 
@@ -89,36 +93,52 @@ func split(width uint64) uint64 {
 	return 1 << (bits.Len64(width-1) - 1)
 }
 
-// fork joins two halves. leftItems and rightItems say how many items of the
-// list are under each.
-func fork(kind listKind, left node, leftItems uint64, right node, rightItems uint64, rightFirstName string) (node, error) {
-	size := left.size + right.size
-	if size < left.size {
-		return node{}, sizeOverflow("list size")
+// fork joins two halves using alg. leftItems and rightItems say how many items
+// of the list are under each.
+func fork(alg HashAlg, kind listKind, left Node, leftItems uint64, right Node, rightItems uint64, rightFirstName string) (Node, error) {
+	if !alg.Valid() {
+		return Node{}, invalid("an unknown hash algorithm")
 	}
-	var room [97 + MaxNameBytes]byte
-	message := room[:97]
+	if left.Hash.Alg() != alg || right.Hash.Alg() != alg {
+		return Node{}, invalid("a node uses another hash algorithm than its list")
+	}
+	size := left.Size + right.Size
+	if size < left.Size {
+		return Node{}, sizeOverflow("list size")
+	}
+	d := alg.DigestLen()
+	fixed := 33 + 2*d
+	var room [33 + 2*MaxDigestBytes + MaxNameBytes]byte
+	message := room[:fixed]
 	message[0] = fileForkMark
 	if kind == folderTree {
 		message[0] = folderForkMark
 	}
-	copy(message[1:33], left.hash[:])
-	binary.BigEndian.PutUint64(message[33:41], left.size)
-	binary.BigEndian.PutUint64(message[41:49], leftItems)
-	copy(message[49:81], right.hash[:])
-	binary.BigEndian.PutUint64(message[81:89], right.size)
-	binary.BigEndian.PutUint64(message[89:97], rightItems)
+	copy(message[1:1+d], left.Hash.rawBytes())
+	binary.BigEndian.PutUint64(message[1+d:9+d], left.Size)
+	binary.BigEndian.PutUint64(message[9+d:17+d], leftItems)
+	copy(message[17+d:17+2*d], right.Hash.rawBytes())
+	binary.BigEndian.PutUint64(message[17+2*d:25+2*d], right.Size)
+	binary.BigEndian.PutUint64(message[25+2*d:33+2*d], rightItems)
 	if kind == folderTree {
 		message = append(message, rightFirstName...)
 	}
-	return node{hash: sha256.Sum256(message), size: size}, nil
+	return Node{Hash: HashOf(alg, message), Size: size}, nil
 }
 
-// checkList: a whole list has to be short enough, and a folder's has to be
-// sorted by name with no name twice.
-func checkList(kind listKind, leaves []leaf) error {
+// checkList: a whole list has to be short enough, every leaf has to use alg,
+// and a folder's has to be sorted by name with no name twice.
+func checkList(alg HashAlg, kind listKind, leaves []leaf) error {
+	if !alg.Valid() {
+		return invalid("an unknown hash algorithm")
+	}
 	if uint64(len(leaves)) > MaxListItems {
 		return invalid("a list holds more items than the format allows")
+	}
+	for at := range leaves {
+		if leaves[at].node.Hash.Alg() != alg {
+			return invalid("a leaf uses another hash algorithm than its list")
+		}
 	}
 	if kind == folderTree && !namesAscend(leaves) {
 		return invalid("a folder's entries are not sorted by name, or a name is there twice")
@@ -135,17 +155,16 @@ func namesAscend(leaves []leaf) bool {
 	return true
 }
 
-// topOf is the node on top of a whole list. An empty list gives the zero
-// node.
-func topOf(kind listKind, leaves []leaf) (node, error) {
-	if err := checkList(kind, leaves); err != nil {
-		return node{}, err
+// topOf is the node on top of a whole list. An empty list gives emptyListNode(alg).
+func topOf(alg HashAlg, kind listKind, leaves []leaf) (Node, error) {
+	if err := checkList(alg, kind, leaves); err != nil {
+		return Node{}, err
 	}
 	// Two whole trees of one width are joined as soon as they stand side by
 	// side, so the stack holds one tree for each 1 bit of the count so far.
 	// Each is kept with the place of its first item and its width.
 	type standing struct {
-		node         node
+		node         Node
 		first, width int
 	}
 	var stack []standing
@@ -157,25 +176,25 @@ func topOf(kind listKind, leaves []leaf) (node, error) {
 				break
 			}
 			stack = stack[:len(stack)-1]
-			joined, err := fork(kind, left.node, uint64(left.width), right.node, uint64(right.width), leaves[right.first].name)
+			joined, err := fork(alg, kind, left.node, uint64(left.width), right.node, uint64(right.width), leaves[right.first].name)
 			if err != nil {
-				return node{}, err
+				return Node{}, err
 			}
 			right = standing{joined, left.first, left.width * 2}
 		}
 		stack = append(stack, right)
 	}
 	if len(stack) == 0 {
-		return node{}, nil
+		return emptyListNode(alg), nil
 	}
 	// What is left joins from the right: each is the left half of all after
 	// it.
 	top := stack[len(stack)-1]
 	for at := len(stack) - 2; at >= 0; at-- {
 		left := stack[at]
-		joined, err := fork(kind, left.node, uint64(left.width), top.node, uint64(top.width), leaves[top.first].name)
+		joined, err := fork(alg, kind, left.node, uint64(left.width), top.node, uint64(top.width), leaves[top.first].name)
 		if err != nil {
-			return node{}, err
+			return Node{}, err
 		}
 		top = standing{joined, left.first, left.width + top.width}
 	}
@@ -185,28 +204,37 @@ func topOf(kind listKind, leaves []leaf) (node, error) {
 // listTree is a list's tree kept whole, for showing parts of it. It keeps
 // its own copy of the leaves, and of the names in a folder's list.
 type listTree struct {
+	alg    HashAlg
 	kind   listKind
-	leaves []node
+	leaves []Node
 	// names are a folder's names, in the list's order. A file's list has
 	// none.
 	names []string
 	// levels[j] holds, in order, the nodes over 2^(j+1) items each.
-	levels [][]node
+	levels [][]Node
 }
 
-func buildListTree(kind listKind, leaves []leaf) (*listTree, error) {
-	if err := checkList(kind, leaves); err != nil {
+func buildListTree(alg HashAlg, kind listKind, leaves []leaf) (*listTree, error) {
+	if err := checkList(alg, kind, leaves); err != nil {
 		return nil, err
 	}
-	return listTreeOf(kind, leaves)
+	return listTreeOf(alg, kind, leaves)
 }
 
 // listTreeOf is the tree of a list as it is given, whatever order its names
 // are in. The library builds no tree this way: a list is checked first. An
 // author is free to hash any list, though, so the tests build such trees to
 // see that nothing of them can be shown that a search would not find.
-func listTreeOf(kind listKind, leaves []leaf) (*listTree, error) {
-	tree := &listTree{kind: kind, leaves: make([]node, len(leaves))}
+func listTreeOf(alg HashAlg, kind listKind, leaves []leaf) (*listTree, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	for at := range leaves {
+		if leaves[at].node.Hash.Alg() != alg {
+			return nil, invalid("a leaf uses another hash algorithm than its list")
+		}
+	}
+	tree := &listTree{alg: alg, kind: kind, leaves: make([]Node, len(leaves))}
 	for at := range leaves {
 		tree.leaves[at] = leaves[at].node
 	}
@@ -219,11 +247,11 @@ func listTreeOf(kind listKind, leaves []leaf) (*listTree, error) {
 	below := tree.leaves
 	belowWidth := 1
 	for len(below) >= 2 {
-		level := make([]node, len(below)/2)
+		level := make([]Node, len(below)/2)
 		for pair := range level {
 			name := leaves[(pair*2+1)*belowWidth].name
 			items := uint64(belowWidth)
-			joined, err := fork(kind, below[pair*2], items, below[pair*2+1], items, name)
+			joined, err := fork(alg, kind, below[pair*2], items, below[pair*2+1], items, name)
 			if err != nil {
 				return nil, err
 			}
@@ -250,9 +278,9 @@ func (t *listTree) count() uint64 {
 }
 
 // top is the node on top of the list.
-func (t *listTree) top() (node, error) {
+func (t *listTree) top() (Node, error) {
 	if len(t.leaves) == 0 {
-		return node{}, nil
+		return emptyListNode(t.alg), nil
 	}
 	return t.node(0, len(t.leaves))
 }
@@ -261,7 +289,7 @@ func (t *listTree) top() (node, error) {
 // walk from the top asks for either has a width that is a power of two and
 // starts at a multiple of it, and is kept, or it lies on the list's right
 // edge and is joined from such nodes.
-func (t *listTree) node(offset, width int) (node, error) {
+func (t *listTree) node(offset, width int) (Node, error) {
 	if width&(width-1) == 0 {
 		level := bits.TrailingZeros(uint(width))
 		if level == 0 {
@@ -272,13 +300,13 @@ func (t *listTree) node(offset, width int) (node, error) {
 	leftWidth := int(split(uint64(width)))
 	left, err := t.node(offset, leftWidth)
 	if err != nil {
-		return node{}, err
+		return Node{}, err
 	}
 	right, err := t.node(offset+leftWidth, width-leftWidth)
 	if err != nil {
-		return node{}, err
+		return Node{}, err
 	}
-	return fork(t.kind, left, uint64(leftWidth), right, uint64(width-leftWidth), t.name(offset+leftWidth))
+	return fork(t.alg, t.kind, left, uint64(leftWidth), right, uint64(width-leftWidth), t.name(offset+leftWidth))
 }
 
 // open gives the nodes to send with items start up to, not including, end:
@@ -328,8 +356,8 @@ func (t *listTree) collect(offset, width, start, end int, nodes *[]carried) erro
 // known by. In a folder's list every opened entry must also be where the
 // fork names send its name, so that an entry is never shown at a place where
 // a search for its name would not find it.
-func checkBranch(kind listKind, count, start uint64, opened []leaf, nodes []carried) (shown, error) {
-	return runWalk(kind, count, start, opened, nodes, "", false)
+func checkBranch(alg HashAlg, kind listKind, count, start uint64, opened []leaf, nodes []carried) (shown, error) {
+	return runWalk(alg, kind, count, start, opened, nodes, "", false)
 }
 
 // checkLookup rebuilds the top of a folder's list from the one entry at the
@@ -337,8 +365,8 @@ func checkBranch(kind listKind, count, start uint64, opened []leaf, nodes []carr
 // fork sends the name left when it sorts before the fork's name and right
 // otherwise, so for one folder and one name there is one place, and one
 // answer.
-func checkLookup(count, index uint64, entry leaf, name string, nodes []carried) (shown, bool, error) {
-	result, err := runWalk(folderTree, count, index, []leaf{entry}, nodes, name, true)
+func checkLookup(alg HashAlg, count, index uint64, entry leaf, name string, nodes []carried) (shown, bool, error) {
+	result, err := runWalk(alg, folderTree, count, index, []leaf{entry}, nodes, name, true)
 	if err != nil {
 		return shown{}, false, err
 	}
@@ -346,6 +374,7 @@ func checkLookup(count, index uint64, entry leaf, name string, nodes []carried) 
 }
 
 type listWalk struct {
+	alg       HashAlg
 	kind      listKind
 	start     uint64
 	end       uint64
@@ -357,7 +386,10 @@ type listWalk struct {
 	hasLookup bool
 }
 
-func runWalk(kind listKind, count, start uint64, opened []leaf, nodes []carried, lookup string, hasLookup bool) (shown, error) {
+func runWalk(alg HashAlg, kind listKind, count, start uint64, opened []leaf, nodes []carried, lookup string, hasLookup bool) (shown, error) {
+	if !alg.Valid() {
+		return shown{}, invalid("an unknown hash algorithm")
+	}
 	if count > MaxListItems {
 		return shown{}, invalid("a list holds more items than the format allows")
 	}
@@ -365,6 +397,16 @@ func runWalk(kind listKind, count, start uint64, opened []leaf, nodes []carried,
 	end := start + length
 	if length == 0 || end < start || end > count {
 		return shown{}, invalid("the opened items are outside the list")
+	}
+	for at := range opened {
+		if opened[at].node.Hash.Alg() != alg {
+			return shown{}, invalid("an opened leaf uses another hash algorithm")
+		}
+	}
+	for at := range nodes {
+		if nodes[at].node.Hash.Alg() != alg {
+			return shown{}, invalid("a carried node uses another hash algorithm")
+		}
 	}
 	switch kind {
 	case fileTree:
@@ -379,6 +421,7 @@ func runWalk(kind listKind, count, start uint64, opened []leaf, nodes []carried,
 		}
 	}
 	w := listWalk{
+		alg:       alg,
 		kind:      kind,
 		start:     start,
 		end:       end,
@@ -404,11 +447,11 @@ func (w *listWalk) item(index uint64) *leaf {
 // node is the node over the width items that start at offset, and the first
 // name under it. No more than 41 calls are ever nested, because the list
 // holds at most 2^40 items.
-func (w *listWalk) node(offset, width uint64) (node, string, error) {
+func (w *listWalk) node(offset, width uint64) (Node, string, error) {
 	after := offset + width
 	if after <= w.start || w.end <= offset {
 		if w.next == len(w.carried) {
-			return node{}, "", invalid("a branch carries fewer nodes than it needs")
+			return Node{}, "", invalid("a branch carries fewer nodes than it needs")
 		}
 		over := &w.carried[w.next]
 		w.next++
@@ -416,14 +459,14 @@ func (w *listWalk) node(offset, width uint64) (node, string, error) {
 		// every other carried node has one: see carried.
 		if w.kind == folderTree && (offset == 0) != (over.firstName == "") {
 			if offset == 0 {
-				return node{}, "", invalid("the carried node that begins a folder's list has a name")
+				return Node{}, "", invalid("the carried node that begins a folder's list has a name")
 			}
-			return node{}, "", invalid("a carried node of a folder's tree has no name")
+			return Node{}, "", invalid("a carried node of a folder's tree has no name")
 		}
 		if after <= w.start {
-			before := w.before + over.node.size
+			before := w.before + over.node.Size
 			if before < w.before {
-				return node{}, "", sizeOverflow("list size")
+				return Node{}, "", sizeOverflow("list size")
 			}
 			w.before = before
 		}
@@ -436,20 +479,20 @@ func (w *listWalk) node(offset, width uint64) (node, string, error) {
 	middle := offset + split(width)
 	left, firstName, err := w.node(offset, middle-offset)
 	if err != nil {
-		return node{}, "", err
+		return Node{}, "", err
 	}
 	right, forkName, err := w.node(middle, after-middle)
 	if err != nil {
-		return node{}, "", err
+		return Node{}, "", err
 	}
 	if w.kind == folderTree {
 		if err := w.checkNames(offset, middle, after, forkName); err != nil {
-			return node{}, "", err
+			return Node{}, "", err
 		}
 	}
-	joined, err := fork(w.kind, left, middle-offset, right, after-middle, forkName)
+	joined, err := fork(w.alg, w.kind, left, middle-offset, right, after-middle, forkName)
 	if err != nil {
-		return node{}, "", err
+		return Node{}, "", err
 	}
 	return joined, firstName, nil
 }

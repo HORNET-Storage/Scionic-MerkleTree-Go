@@ -59,11 +59,11 @@ func mustHex(t *testing.T, text string) []byte {
 	return out
 }
 
-func mustHash(t *testing.T, text string) Hash {
+func mustHash(t *testing.T, alg HashAlg, text string) Hash {
 	t.Helper()
-	hash, err := HashFromHex(text)
+	hash, err := HashFromHex(alg, text)
 	if err != nil {
-		t.Fatalf("%q is not a hash: %v", text, err)
+		t.Fatalf("%q is not a %s hash: %v", text, alg, err)
 	}
 	return hash
 }

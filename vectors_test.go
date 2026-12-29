@@ -20,7 +20,7 @@ import (
 // bytes: every root, record, list, chunk, branch, answer and exchange. And it
 // has to refuse every input that the manifest says must be refused.
 
-const vectorsManifestSHA256 = "b10f53a722468ee53c69952f2b9ba1421a02608528be6ae4df753a35d0a5cba8"
+const vectorsManifestSHA256 = "bf1c07939e5ec379cb47693258e9575115ce0ee91726466e1a18408c5bba875f"
 
 type vectorsManifest struct {
 	Format     string           `json:"format"`
@@ -50,6 +50,7 @@ type vectorPart struct {
 
 type vectorTree struct {
 	Name         string            `json:"name"`
+	Hash         string            `json:"hash"`
 	Chunking     string            `json:"chunking"`
 	Extra        map[string]string `json:"extra"`
 	Top          vectorNode        `json:"top"`
@@ -80,6 +81,7 @@ type vectorChunk struct {
 
 type vectorTarget struct {
 	Kind string `json:"kind"`
+	Alg  string `json:"alg"`
 	Hash string `json:"hash"`
 	Size uint64 `json:"size"`
 }
@@ -120,6 +122,7 @@ type vectorRefused struct {
 	As       string        `json:"as"`
 	What     string        `json:"what"`
 	Bytes    string        `json:"bytes"`
+	Alg      string        `json:"alg"`
 	Chunking string        `json:"chunking"`
 	Against  *vectorTarget `json:"against"`
 	Name     string        `json:"name"`
@@ -130,7 +133,7 @@ func readVectors(t *testing.T) vectorsManifest {
 	t.Helper()
 	var manifest vectorsManifest
 	readManifest(t, &manifest, vectorsManifestSHA256, "vectors", "manifest.json")
-	if manifest.Format != "scionic-vectors-1" {
+	if manifest.Format != "scionic-vectors-2" {
 		t.Fatalf("the manifest is of the format %q", manifest.Format)
 	}
 	return manifest
@@ -138,7 +141,11 @@ func readVectors(t *testing.T) vectorsManifest {
 
 func (v vectorTarget) target(t *testing.T) Target {
 	t.Helper()
-	target := Target{Hash: mustHash(t, v.Hash), Size: v.Size}
+	alg, err := ParseHashAlg(v.Alg)
+	if err != nil {
+		t.Fatalf("the manifest names hash algorithm %q: %v", v.Alg, err)
+	}
+	target := Target{Hash: mustHash(t, alg, v.Hash), Size: v.Size}
 	switch v.Kind {
 	case "file":
 		target.Kind = KindFile
@@ -229,12 +236,19 @@ type builtVector struct {
 
 func buildVector(t *testing.T, described vectorTree, fromStream bool) builtVector {
 	t.Helper()
+	alg, err := ParseHashAlg(described.Hash)
+	if err != nil {
+		t.Fatalf("%s: %v", described.Name, err)
+	}
 	chunking, err := ChunkingFromTag([]byte(described.Chunking))
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := NewMemoryStore()
-	builder := NewBuilder(store, chunking)
+	builder, err := NewBuilderWithHash(store, chunking, alg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	root, err := builder.Finish(described.Top.build(t, builder, fromStream), extraOf(t, described.Extra))
 	if err != nil {
 		t.Fatalf("%s: %v", described.Name, err)
@@ -262,12 +276,19 @@ func (b builtVector) at(t *testing.T, path string) Target {
 
 func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Trees) < 7 {
+	if len(manifest.Trees) < 11 {
 		t.Fatal("the manifest lists too few trees")
 	}
 	for _, described := range manifest.Trees {
+		alg, err := ParseHashAlg(described.Hash)
+		if err != nil {
+			t.Fatalf("%s: %v", described.Name, err)
+		}
 		built := buildVector(t, described, false)
 		name := described.Name
+		if built.root.Alg() != alg {
+			t.Fatalf("%s: root alg is %s, want %s", name, built.root.Alg(), alg)
+		}
 		if got := built.root.String(); got != described.Root {
 			t.Fatalf("%s: the root is %s, and not %s", name, got, described.Root)
 		}
@@ -280,6 +301,9 @@ func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 		record, err := RecordOf(built.store, built.root)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if record.Alg() != alg {
+			t.Fatalf("%s: record alg is %s, want %s", name, record.Alg(), alg)
 		}
 		if got := hex.EncodeToString(record.Encode()); got != described.Record {
 			t.Fatalf("%s: the record is %s, and not %s", name, got, described.Record)
@@ -310,19 +334,19 @@ func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 			rest = rest[4+length:]
 			switch FrameKind(frame[0]) {
 			case FrameFileList:
-				list, err := DecodeFileList(frame[1:])
+				list, err := DecodeFileList(alg, frame[1:])
 				if err != nil {
 					t.Fatal(err)
 				}
 				lists = append(lists, vectorList{"file", list.Hash().Hex(), list.Size(), hex.EncodeToString(frame[1:])})
 			case FrameFolderList:
-				list, err := DecodeFolderList(frame[1:])
+				list, err := DecodeFolderList(alg, frame[1:])
 				if err != nil {
 					t.Fatal(err)
 				}
 				lists = append(lists, vectorList{"folder", list.Hash().Hex(), list.Size(), hex.EncodeToString(frame[1:])})
 			case FrameChunk:
-				chunks = append(chunks, vectorChunk{HashOf(frame[1:]).Hex(), uint64(len(frame) - 1)})
+				chunks = append(chunks, vectorChunk{HashOf(alg, frame[1:]).Hex(), uint64(len(frame) - 1)})
 			}
 		}
 		if !slices.Equal(lists, described.Lists) {
@@ -395,7 +419,7 @@ func sampleOf(t *testing.T, manifest vectorsManifest, name string) builtVector {
 
 func TestEveryBranchOfTheSharedVectorsIsShownAndCheckedByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Branches) < 9 {
+	if len(manifest.Branches) < 12 {
 		t.Fatal("the manifest lists too few branches")
 	}
 	for _, shown := range manifest.Branches {
@@ -461,7 +485,7 @@ func TestEveryBranchOfTheSharedVectorsIsShownAndCheckedByteForByte(t *testing.T)
 
 func TestEveryNameOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Names) < 8 {
+	if len(manifest.Names) < 11 {
 		t.Fatal("the manifest lists too few names")
 	}
 	found, absent := 0, 0
@@ -507,7 +531,7 @@ func TestEveryNameOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 
 func TestEveryRequestOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Answers) < 12 {
+	if len(manifest.Answers) < 16 {
 		t.Fatal("the manifest lists too few answers")
 	}
 	kinds := map[RequestKind]bool{}
@@ -610,7 +634,7 @@ func TestTheExchangeOfTheSharedVectorsIsTheSameOnAConnection(t *testing.T) {
 
 func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Refused) < 76 {
+	if len(manifest.Refused) < 91 {
 		t.Fatal("the manifest lists too few inputs that must be refused")
 	}
 	kinds := map[string]int{}
@@ -623,15 +647,22 @@ func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 			}
 			return forged.Against.target(t)
 		}
+		refusedAlg := func() HashAlg {
+			alg, err := ParseHashAlg(forged.Alg)
+			if err != nil {
+				t.Fatalf("%s: %s: bad alg %q: %v", forged.As, forged.What, forged.Alg, err)
+			}
+			return alg
+		}
 		var err error
 		switch forged.As {
 		case "record":
 			_, err = DecodeRecord(content)
 		case "file-list":
-			_, err = DecodeFileList(content)
+			_, err = DecodeFileList(refusedAlg(), content)
 		case "file-list-chunking":
 			// The list is well formed, and does not fit a way of chunking.
-			list, readErr := DecodeFileList(content)
+			list, readErr := DecodeFileList(refusedAlg(), content)
 			if readErr != nil {
 				t.Fatalf("%s: %s: the list does not read: %v", forged.As, forged.What, readErr)
 			}
@@ -641,7 +672,7 @@ func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 			}
 			err = list.CheckChunking(chunking)
 		case "folder-list":
-			_, err = DecodeFolderList(content)
+			_, err = DecodeFolderList(refusedAlg(), content)
 		case "file-branch":
 			var branch *FileBranch
 			if branch, err = DecodeFileBranch(content); err == nil {

@@ -90,21 +90,25 @@ func assertClean(t *testing.T, store *MemoryStore) {
 	t.Helper()
 	for _, thing := range contentsOf(store) {
 		content := []byte(thing.content)
+		alg := thing.hash.Alg()
+		if !alg.Valid() {
+			t.Fatalf("%v is kept under a hash with invalid alg %#x", thing.kind, byte(alg))
+		}
 		switch thing.kind {
 		case StoredChunk:
-			if HashOf(content) != thing.hash {
+			if HashOf(alg, content) != thing.hash {
 				t.Fatalf("a chunk is kept under %v, which is not its hash", thing.hash)
 			}
 		case StoredFileList:
-			if list, err := DecodeFileList(content); err != nil || list.Hash() != thing.hash {
+			if list, err := DecodeFileList(alg, content); err != nil || list.Hash() != thing.hash {
 				t.Fatalf("a file's list is kept under %v, which is not its hash (%v)", thing.hash, err)
 			}
 		case StoredFolderList:
-			if list, err := DecodeFolderList(content); err != nil || list.Hash() != thing.hash {
+			if list, err := DecodeFolderList(alg, content); err != nil || list.Hash() != thing.hash {
 				t.Fatalf("a folder's list is kept under %v, which is not its hash (%v)", thing.hash, err)
 			}
 		case StoredRecord:
-			if _, err := DecodeRecord(content); err != nil || RootOfRecord(content).Hash() != thing.hash {
+			if record, err := DecodeRecord(content); err != nil || record.Alg() != alg || RootOfRecord(alg, content).Hash() != thing.hash {
 				t.Fatalf("a record is kept under %v, which is not its hash (%v)", thing.hash, err)
 			}
 		}
@@ -280,11 +284,11 @@ func TestAMadeUpChildUnderAFolderOrAFileIsRefused(t *testing.T) {
 			if FrameKind(frame[0]) != FrameFolderList {
 				return nil
 			}
-			list, err := DecodeFolderList(frame[1:])
+			list, err := DecodeFolderList(HashAlgSHA256, frame[1:])
 			if err != nil || list.Count() == 0 {
 				return nil
 			}
-			shorter, err := NewFolderList(slices.Clone(list.Entries()[:list.Count()-1]))
+			shorter, err := NewFolderList(HashAlgSHA256, slices.Clone(list.Entries()[:list.Count()-1]))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -369,8 +373,8 @@ func TestARealChildsBranchDoesNotCarryAnotherChild(t *testing.T) {
 		t.Fatal(entry, found, err)
 	}
 	honest := shown.Encode()
-	// The entry that is shown starts 20 bytes into the branch: its kind, its
-	// size, its hash, and then its name.
+	// The entry that is shown starts 21 bytes into the branch: alg(1), count(8),
+	// start(8), shown(4), then its kind, its size, its hash, and then its name.
 	with := func(at int, value byte) error {
 		forged := bytes.Clone(honest)
 		forged[at] = value
@@ -386,13 +390,13 @@ func TestARealChildsBranchDoesNotCarryAnotherChild(t *testing.T) {
 		at    int
 		value byte
 	}{
-		{"the file shown as a folder", 20, 2},
-		{"another size", 28, honest[28] ^ 1},
-		{"another hash", 29, honest[29] ^ 1},
-		{"another hash", 60, honest[60] ^ 1},
-		{"another name", 63, 'n'},
-		{"another place", 15, honest[15] ^ 1},
-		{"another count", 7, honest[7] + 1},
+		{"the file shown as a folder", 21, 2},
+		{"another size", 29, honest[29] ^ 1},
+		{"another hash", 30, honest[30] ^ 1},
+		{"another hash", 61, honest[61] ^ 1},
+		{"another name", 64, 'n'},
+		{"another place", 16, honest[16] ^ 1},
+		{"another count", 8, honest[8] + 1},
 	} {
 		if honest[change.at] == change.value {
 			t.Fatalf("%s: byte %d is that already", change.what, change.at)
@@ -451,7 +455,7 @@ func TestARealChildsBranchDoesNotCarryAnotherChild(t *testing.T) {
 	if at, err := must[*FileBranch](t)(DecodeFileBranch(branch)).Check(model); err != nil || at != 96 {
 		t.Fatal(at, err)
 	}
-	for _, at := range []int{20, 51, 52, 55} {
+	for _, at := range []int{21, 52, 53, 56} {
 		forged := bytes.Clone(branch)
 		forged[at] ^= 1
 		changed, err := DecodeFileBranch(forged)
@@ -511,7 +515,7 @@ func TestAFileIsNeverTakenForAFolderNorAListForAChunk(t *testing.T) {
 		t.Fatal("the second entry of the sample is not the empty file")
 	}
 	flipped[before] = 2
-	if _, err := DecodeFolderList(flipped); err != nil {
+	if _, err := DecodeFolderList(HashAlgSHA256, flipped); err != nil {
 		t.Fatal(err)
 	}
 	_, err := fetchTampered(t, source, root, answering(AskFolder, oracleFrame(byte(FrameFolderList), flipped)))
@@ -529,7 +533,7 @@ func TestAFileIsNeverTakenForAFolderNorAListForAChunk(t *testing.T) {
 	if _, err := Fetch(dest, oddRoot, newTestPeer(store)); err != nil {
 		t.Fatal(err)
 	}
-	plain := HashOf(listBytes)
+	plain := SHA256(listBytes)
 	asChunk, _ := dest.Has(StoredChunk, plain)
 	asList, _ := dest.Has(StoredFileList, plain)
 	asModel, _ := dest.Has(StoredFileList, model.Hash)
@@ -606,7 +610,7 @@ func TestARecordForAnotherRootIsRefused(t *testing.T) {
 	}
 	// The record that was asked for, with one of its totals changed.
 	changed := keptIn(t, source, StoredRecord, root.Hash())
-	changed[45] ^= 1
+	changed[46] ^= 1
 	if _, err := OpenRemote(tamperingPeer(source, everything(changed)), root); err == nil {
 		t.Fatal("a record with another total was taken")
 	}
@@ -742,5 +746,65 @@ func TestAPeerWhoseOwnStoreIsWrongIsFoundOut(t *testing.T) {
 	}
 	if _, err := Verify(source, root); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCrossAlgorithmAndLegacyV2ForgeriesAreRefused(t *testing.T) {
+	// Build the same folder under SHA-256 and SHA3-512 in one store.
+	dir := writeTree(t, sampleFiles())
+	source := NewMemoryStore()
+	root256 := must[Root](t)(Build(source, dir, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA256}))
+	root512 := must[Root](t)(Build(source, dir, BuildOptions{Chunking: smallChunks(t), Hash: HashAlgSHA3_512}))
+	rec256 := keptIn(t, source, StoredRecord, root256.Hash())
+	rec512 := keptIn(t, source, StoredRecord, root512.Hash())
+
+	// Present a SHA-256 record for a SHA3-512 root and vice versa.
+	for _, pair := range []struct {
+		what   string
+		root   Root
+		record []byte
+	}{
+		{"SHA-256 record for SHA3-512 root", root512, rec256},
+		{"SHA3-512 record for SHA-256 root", root256, rec512},
+	} {
+		dest, err := fetchTampered(t, source, pair.root, answering(AskRecord, pair.record))
+		if err == nil || len(contentsOf(dest)) != 0 {
+			t.Fatalf("%s: accepted in Fetch (%v, %d stored)", pair.what, err, len(contentsOf(dest)))
+		}
+		if _, err := OpenRemote(tamperingPeer(source, answering(AskRecord, pair.record)), pair.root); err == nil {
+			t.Fatalf("%s: accepted in OpenRemote", pair.what)
+		}
+		intake := must[*Intake](t)(NewIntake(NewMemoryStore(), pair.root))
+		if _, err := intake.Accept(pair.record); err == nil {
+			t.Fatalf("%s: accepted in Intake", pair.what)
+		}
+	}
+
+	// Legacy v2 bundle magic ("SCIONIC\x01") is strictly refused.
+	var bundle bytes.Buffer
+	if err := Export(source, root256, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	legacy := bytes.Clone(bundle.Bytes())
+	copy(legacy[:8], "SCIONIC\x01")
+	if _, err := Import(NewMemoryStore(), root256, bytes.NewReader(legacy)); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("legacy SCIONIC\\x01 bundle was not refused: %v", err)
+	}
+
+	// Cross-algorithm targets passed to Remote methods are refused immediately.
+	remote256 := must[*Remote](t)(OpenRemote(NewResponder(source), root256))
+	weights512 := targetAt(t, source, root512, "weights")
+	model512 := targetAt(t, source, root512, "weights/model.bin")
+	if _, _, err := remote256.Entry(weights512, "model.bin"); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Remote.Entry accepted SHA3-512 folder on SHA-256 remote: %v", err)
+	}
+	if _, err := remote256.Entries(weights512, 0, 1); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Remote.Entries accepted SHA3-512 folder on SHA-256 remote: %v", err)
+	}
+	if err := remote256.Read(model512, 0, 16, &bytes.Buffer{}); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Remote.Read accepted SHA3-512 file on SHA-256 remote: %v", err)
+	}
+	if _, err := remote256.Have(model512); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Remote.Have accepted SHA3-512 file on SHA-256 remote: %v", err)
 	}
 }

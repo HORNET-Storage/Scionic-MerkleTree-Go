@@ -1,7 +1,6 @@
 package scionic
 
 import (
-	"bytes"
 	"errors"
 	"slices"
 	"sync/atomic"
@@ -181,6 +180,9 @@ func bareIntake(store Store, root Root, mode intakeMode) *Intake {
 }
 
 func newIntake(store Store, root Root, mode intakeMode) (*Intake, error) {
+	if !root.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
 	intake := bareIntake(store, root, mode)
 	record, err := loadRecord(store, root)
 	switch {
@@ -207,7 +209,10 @@ func newIntake(store Store, root Root, mode intakeMode) (*Intake, error) {
 // list. This is how a builder comes by a record's totals, so a tree that is
 // built has passed the checks of a tree that is taken in.
 func measure(store Store, top Target, chunking Chunking) (Totals, error) {
-	intake := bareIntake(store, Root{}, intakeMode{})
+	if !top.Alg().Valid() {
+		return Totals{}, invalid("an unknown hash algorithm")
+	}
+	intake := bareIntake(store, RootFromHash(ZeroHash(top.Alg())), intakeMode{})
 	intake.measuring = &chunking
 	if err := intake.refer(top); err != nil {
 		return Totals{}, err
@@ -316,9 +321,10 @@ func (i *Intake) AnswerLimit(request Request) int {
 		if slot := i.files[request.Hash]; i.record != nil && slot != nil {
 			_, most = i.record.Chunking().CountBounds(slot.size)
 		}
+		itemBytes := uint64(i.root.Alg().ListItemBytes())
 		bytes := uint64(maxInt)
-		if most <= uint64(maxInt)/ListItemBytes {
-			bytes = most * ListItemBytes
+		if most <= uint64(maxInt)/itemBytes {
+			bytes = most * itemBytes
 		}
 		limit = addOne(min(clampInt(bytes), i.listsLeft()))
 	case AskChunks, AskChunk:
@@ -394,7 +400,7 @@ func (i *Intake) holds(item ChunkRef) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	if HashOf(kept) == item.Hash {
+	if HashOf(item.Alg(), kept) == item.Hash {
 		return false, sizeMismatch("a held chunk", uint64(item.Length), size)
 	}
 	if err := i.damaged(StoredChunk, item.Hash, "a stored chunk"); err != nil {
@@ -405,6 +411,9 @@ func (i *Intake) holds(item ChunkRef) (bool, error) {
 
 // refer notes that a checked parent names target.
 func (i *Intake) refer(target Target) error {
+	if err := target.requireAlg(i.root.Alg()); err != nil {
+		return err
+	}
 	var known *uint64
 	switch target.Kind {
 	case KindFolder:
@@ -453,7 +462,7 @@ func (i *Intake) drain() error {
 				i.want(target)
 				continue
 			}
-			list, err := DecodeFolderList(kept)
+			list, err := DecodeFolderList(target.Alg(), kept)
 			if err != nil || list.Hash() != target.Hash {
 				if err := i.damaged(StoredFolderList, target.Hash, "a stored folder's list"); err != nil {
 					return err
@@ -474,7 +483,7 @@ func (i *Intake) drain() error {
 			i.want(target)
 			continue
 		}
-		list, err := DecodeFileList(kept)
+		list, err := DecodeFileList(target.Alg(), kept)
 		if err != nil || list.Hash() != target.Hash {
 			if err := i.damaged(StoredFileList, target.Hash, "a stored file's list"); err != nil {
 				return err
@@ -569,7 +578,7 @@ func (i *Intake) admitFolder(list *FolderList) error {
 			slot.inside = append(slot.inside, entry.Hash())
 		}
 	}
-	slices.SortFunc(slot.inside, func(left, right Hash) int { return bytes.Compare(left[:], right[:]) })
+	slices.SortFunc(slot.inside, func(left, right Hash) int { return left.Compare(right) })
 	slot.inside = slices.Compact(slot.inside)
 	i.wantedLists.remove(place{major: slot.order})
 	if err := i.countListBytes(list.EncodedLen()); err != nil {
@@ -644,7 +653,7 @@ func (i *Intake) rehashHeld(workers int) error {
 			held = append(held, ChunkRef{Hash: hash, Length: slot.length})
 		}
 	}
-	slices.SortFunc(held, func(left, right ChunkRef) int { return bytes.Compare(left.Hash[:], right.Hash[:]) })
+	slices.SortFunc(held, func(left, right ChunkRef) int { return left.Hash.Compare(right.Hash) })
 	store := i.store
 	workers = max(min(workerCount(workers), len(held)), 1)
 	var next atomic.Int64
@@ -705,7 +714,7 @@ func (i *Intake) rechunkHeld() error {
 		if !found {
 			continue
 		}
-		list, err := DecodeFileList(kept)
+		list, err := DecodeFileList(i.root.Alg(), kept)
 		if err != nil {
 			return err
 		}
@@ -816,13 +825,14 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		}
 		return nil
 	}
+	alg := i.root.Alg()
 	switch FrameKind(frame[0]) {
 	case FrameRecord:
 		what := Arrived{Kind: ArrivedRecord}
 		if err := asAsked(what, "a record"); err != nil {
 			return Accepted{}, err
 		}
-		if RootOfRecord(frame) != i.root {
+		if RootOfRecord(alg, frame) != i.root {
 			return Accepted{}, hashMismatch("a record")
 		}
 		if i.record != nil {
@@ -831,6 +841,9 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		record, err := DecodeRecord(frame)
 		if err != nil {
 			return Accepted{}, err
+		}
+		if record.Alg() != alg {
+			return Accepted{}, invalid("a record uses another hash algorithm than its root")
 		}
 		if err := i.store.Put(StoredRecord, i.root.Hash(), frame); err != nil {
 			return Accepted{}, err
@@ -843,7 +856,7 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		if _, err := i.recorded(); err != nil {
 			return Accepted{}, err
 		}
-		list, err := DecodeFolderList(body)
+		list, err := DecodeFolderList(alg, body)
 		if err != nil {
 			return Accepted{}, err
 		}
@@ -878,7 +891,7 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		if _, err := i.recorded(); err != nil {
 			return Accepted{}, err
 		}
-		list, err := DecodeFileList(body)
+		list, err := DecodeFileList(alg, body)
 		if err != nil {
 			return Accepted{}, err
 		}
@@ -913,7 +926,7 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		if len(body) == 0 || len(body) > MaxChunkBytes {
 			return Accepted{}, invalid("a chunk does not hold 1 byte to 8 MiB")
 		}
-		hash := HashOf(body)
+		hash := HashOf(alg, body)
 		what := Arrived{Kind: ArrivedChunk, Hash: hash}
 		if err := asAsked(what, "a chunk"); err != nil {
 			return Accepted{}, err

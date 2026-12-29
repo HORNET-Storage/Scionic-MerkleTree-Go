@@ -87,6 +87,12 @@ func DiffWithin(store Store, old, new Root, most int) ([]Change, error) {
 // has found more than most: every pair of folders it looks into holds a
 // change, so the work is held by the same number.
 func findChanges(store Store, old, new Root, most int) ([]Change, error) {
+	if !old.Alg().Valid() || !new.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	if old.Alg() != new.Alg() {
+		return nil, invalid("trees built with different hash algorithms cannot be compared")
+	}
 	oldRecord, err := RecordOf(store, old)
 	if err != nil {
 		return nil, err

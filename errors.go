@@ -234,14 +234,24 @@ func missing(what string, hash Hash) error {
 	return &Error{kind: kindMissing, What: what, Hash: hash}
 }
 
-// first80 cuts text to 80 characters, for a name in an error.
-func first80(text string) string {
+// firstN cuts text to limit characters (runes).
+func firstN(text string, limit int) string {
 	count := 0
 	for at := range text {
-		if count == 80 {
+		if count == limit {
 			return text[:at]
 		}
 		count++
 	}
 	return text
+}
+
+// first80 cuts text to 80 characters, for a name in an error.
+func first80(text string) string {
+	return firstN(text, 80)
+}
+
+// first120 cuts text to 120 characters, for an invalid root CID in an error.
+func first120(text string) string {
+	return firstN(text, 120)
 }

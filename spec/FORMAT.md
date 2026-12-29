@@ -1,39 +1,43 @@
-# The Scionic tree format
+# The Scionic tree format (3.0)
 
 This is the format that the Rust, Go and Swift libraries write and check. It says what every hash covers, what a receiver checks, and the bytes of every request and answer. The code in `src/` is held to it by the tests, and the three libraries are held to each other by the vectors in `spec/vectors/` and `spec/fastcdc-vectors/`.
 
 ## In short
 
-- A tree holds a folder of files, or one file, under one root.
-- **A chunk** is a range of a file's bytes. Its hash is the SHA-256 of those bytes and nothing else.
+- A tree holds a folder of files, or one file, under one CID root.
+- **One hash algorithm per tree**, named by its IPFS multihash code in the root CID:
+  - **`sha2-256`** (code `0x12`, digest length `L = 32`, default): root CID begins `bafkrei` (59 characters).
+  - **`sha3-512`** (code `0x14`, digest length `L = 64`, NIST Category 5): root CID begins `bafkriq` (110 characters).
+- Every hash inside a tree — chunks, classic list Merkle leaves and forks, file and folder owner hashes, and the record root — uses that tree's hash function `H` and digest length `L`. The tree structure is identical across algorithms.
+- **A chunk** is a range of a file's bytes. Its hash is `H(bytes)` and nothing else.
 - **A file** is the list of its chunks, in the file's order. A chunk's number is its place in that list.
 - **A folder** is the list of its entries, sorted by name. An entry holds a name, and the file or folder under it.
-- **The record** says what is on top of a tree and how much the tree holds. **The root** is the hash of the record.
-- A thing's hash covers what the thing is. Its parent's hash covers where it sits. So a file has no name of its own and a chunk has no number of its own, and identical chunks, files and folders have identical hashes wherever they are.
+- **The record** says the tree's hash algorithm, what is on top of the tree, and how much the tree holds. **The root** is `H(record)`.
+- A thing's hash covers what the thing is. Its parent's hash covers where it sits. So a file has no name of its own and a chunk has no number of its own, and identical chunks, files and folders have identical hashes wherever they are (within the same hash algorithm).
 
 ## Conventions
 
-- Every hash is SHA-256.
-- Numbers are big-endian, and as wide as the number in brackets says: `size (8)` is eight bytes.
+- Every tree chooses one hash function `H` with multihash code `alg` (`0x12` for SHA-256, `L = 32`; or `0x14` for SHA3-512, `L = 64`). No other hash algorithm is accepted. Mixing algorithms inside a tree or matching a record against a root of another algorithm is an error.
+- Numbers are big-endian, and as wide as the number in brackets says: `size (8)` is eight bytes; `hash (L)` is 32 bytes for SHA-256 or 64 bytes for SHA3-512.
 - `+` joins bytes.
 - Reading is strict. Bytes that could be written in two ways are read in one way only, and bytes left over at the end are an error.
 
 ## A chunk
 
 - A chunk holds 1 byte to 8 MiB (8,388,608 bytes).
-- **Its hash:** `SHA-256(bytes)`.
+- **Its hash:** `H(bytes)`.
 
 ## A file
 
-- **An item of a file's list:** `chunk hash (32) + length (4)`, 36 bytes. The length is that of the chunk, 1 to 8,388,608.
+- **An item of a file's list:** `chunk hash (L) + length (4)`, `L + 4` bytes (36 bytes for SHA-256, 68 bytes for SHA3-512). The length is that of the chunk, 1 to 8,388,608.
 - **A file's list** is its items one after the other. A file with no bytes has no items, and its list is no bytes.
 - **A file's size** is the sum of its chunks' lengths.
-- **A file's hash:** `SHA-256(0x10 + count (8) + size (8) + list hash (32))`. The count is how many items the list has. The list hash is the top of the list's tree ("The tree of a list").
+- **A file's hash:** `H(0x10 + count (8) + size (8) + list hash (L))`. The count is how many items the list has. The list hash is the top of the list's tree ("The tree of a list").
 - A chunk may be listed more than once, in one file or in several. It always has the same length.
 
 ## A folder
 
-- **An entry,** an item of a folder's list: `kind (1) + size (8) + hash (32) + name length (2) + name + extra data`.
+- **An entry,** an item of a folder's list: `kind (1) + size (8) + hash (L) + name length (2) + name + extra data`.
   - The kind is 1 for a file and 2 for a folder.
   - The size and the hash are those of the file or folder under the name.
 - **A name** is 1 to 255 bytes of UTF-8. It holds no `/` and no zero byte, and it is not `.` or `..`.
@@ -43,46 +47,50 @@ This is the format that the Rust, Go and Swift libraries write and check. It say
   - The values come in the order of their names' bytes, and no name comes twice.
 - **A folder's list** is its entries one after the other, in the order of their names' bytes, with no name twice. A folder with no entries has a list of no bytes.
 - **A folder's size** is the sum of its entries' sizes. A sum that does not fit in 64 bits is an error.
-- **A folder's hash:** `SHA-256(0x11 + count (8) + size (8) + list hash (32))`.
+- **A folder's hash:** `H(0x11 + count (8) + size (8) + list hash (L))`.
 
 A file's extra data, such as its type, sits beside its name in the folder. So the same bytes under two names are one file with one hash.
 
 ## The tree of a list
 
-A list's hash is the top of a tree over its items. Every node of the tree has a hash and a size.
+A list's hash is the top of a classic Merkle tree over its items. Every node of the tree has a hash (`L` bytes) and a size (`8` bytes).
 
-- **A leaf of a file's tree:** `SHA-256(0x00 + item)`. Its size is the item's length.
-- **A leaf of a folder's tree:** `SHA-256(0x02 + entry)`. Its size is the entry's size.
-- **A fork of a file's tree:** `SHA-256(0x01 + left hash (32) + left size (8) + left items (8) + right hash (32) + right size (8) + right items (8))`. The items are how many items of the list are under that side. The fork's size is the sum of the two sizes.
+- **A leaf of a file's tree:** `H(0x00 + item)`. Its size is the item's length.
+- **A leaf of a folder's tree:** `H(0x02 + entry)`. Its size is the entry's size.
+- **A fork of a file's tree:** `H(0x01 + left hash (L) + left size (8) + left items (8) + right hash (L) + right size (8) + right items (8))`. The items are how many items of the list are under that side. The fork's size is the sum of the two sizes.
 - **A fork of a folder's tree:** the same with `0x03` in place of `0x01`, and at the end the name of the first entry under the right side, as its bytes with no length before them.
 - **The shape.** The node over `m` items that start at item `o`, written `node(o, m)`:
   - if `m` is 1, it is the leaf of item `o`;
   - otherwise `k` is the largest power of two that is less than `m`, and it is the fork of `node(o, k)` and `node(o + k, m - k)`.
-- **The list hash** of a list of `n` items is the hash of `node(0, n)`. A list of one item has its leaf's hash. An empty list has 32 zero bytes, and a size of 0.
+- **The list hash** of a list of `n` items is the hash of `node(0, n)`. A list of one item has its leaf's hash. An empty list has `L` zero bytes, and a size of 0.
 - A list has 2^40 items at most.
 
 The first bytes differ for every kind of node, so a leaf is never taken for a fork, nor a file's node for a folder's. A fork covers sizes and counts, so a list of another length never has the same hash. A folder's fork covers a name, so a name has one place in a folder: the one a search for it ends at ("Showing a part").
 
 ## The record and the root
 
-- **The record:** `0x20 + kind (1) + size (8) + hash (32) + chunks (8) + chunk bytes (8) + list bytes (8) + extra data`.
+- **The record:** `0x20 + alg (1) + kind (1) + size (8) + hash (L) + chunks (8) + chunk bytes (8) + list bytes (8) + extra data`.
+  - **`alg`** is the tree's multihash code: `0x12` for SHA-256 (`L = 32`) or `0x14` for SHA3-512 (`L = 64`).
   - The kind, the size and the hash are those of the file or folder on top.
   - **Chunks** is how many different chunks the tree has, each counted once however often it is listed.
   - **Chunk bytes** is how many bytes those chunks hold.
-  - **List bytes** is how many bytes the lists of the tree's different files and folders take: 36 for each item of each different file's list, and each entry's length for each different folder's list.
+  - **List bytes** is how many bytes the lists of the tree's different files and folders take: `L + 4` for each item of each different file's list, and each entry's length for each different folder's list.
 - **The record's extra data must hold `chunking`,** which says how the tree's files were chunked ("Chunking"). A builder may add `timestamp`: when the tree was built, in UTC to the second, as `2026-11-12T10:00:00Z`. Any other value is the tree author's own.
-- **The totals must be possible:** no more chunks than chunk bytes; no more chunk bytes than the size on top, nor than 8 MiB a chunk; at least 36 list bytes a chunk; and with a file on top, list bytes that are a multiple of 36. A record that fails this is refused before anything else of the tree is taken.
-- A record is 35,012 bytes at most.
-- **The root:** `SHA-256(record)`.
-- **The root as text** is a CID: the letter `b`, then the base32 (RFC 4648, lower case, no padding) of `0x01 0x55 0x12 0x20 + root`. It is 59 letters and starts with `bafkrei`. No other spelling of it is read.
+- **The totals must be possible:** no more chunks than chunk bytes; no more chunk bytes than the size on top, nor than 8 MiB a chunk; at least `L + 4` list bytes a chunk; and with a file on top, list bytes that are a multiple of `L + 4`. A record that fails this is refused before anything else of the tree is taken.
+- A record is 35,013 bytes at most for SHA-256 and 35,045 bytes at most for SHA3-512.
+- **The root:** `H(record)` (`L` bytes), using the record's `alg`.
+- **The root as text** is a CIDv1 (raw codec `0x55`): the letter `b`, then the base32 (RFC 4648, lower case, no padding) of `0x01 0x55 + alg (1) + L (1) + root (L)`:
+  - **SHA-256:** `0x01 0x55 0x12 0x20 + root (32)` — 59 letters starting with `bafkrei`.
+  - **SHA3-512:** `0x01 0x55 0x14 0x40 + root (64)` — 110 letters starting with `bafkriq`.
+  - No other multihash code, codec, version, or spelling is accepted.
 
 ## Chunking
 
-A tree's record says how its files were chunked, and every file in the tree is held to it.
+A tree's record says how its files were chunked, and every file in the tree is held to it. Chunking is independent of the tree's hash algorithm: the same file cuts at the exact same chunk boundaries under both SHA-256 and SHA3-512.
 
 - **`fastcdc-v1`** chunks by content. It is the way files are chunked.
   - The constants: `MIN` is 524,288, `TARGET` is 2,097,152 and `MAX` is 8,388,608. The strict mask is `0xFFFFFE0000000000` and the loose mask is `0xFFFFE00000000000`.
-  - The gear table has 256 numbers: `G[i]` is the first 8 bytes, as a big-endian number, of `SHA-256("scionic-fastcdc-v1:gear:" + byte i)`.
+  - The gear table is fixed across all tree hash algorithms and has 256 numbers: `G[i]` is the first 8 bytes, as a big-endian number, of `SHA-256("scionic-fastcdc-v1:gear:" + byte i)`.
   - To cut the next chunk from the `n` bytes that are left:
     1. If `n` is `MIN` or less, the chunk is all of them.
     2. Otherwise `limit` is the lesser of `n` and `MAX`, and `h` starts at 0.
@@ -95,13 +103,13 @@ A tree's record says how its files were chunked, and every file in the tree is h
 - The steps above are the definition, and a chunker may be faster as long as it cuts at the same bytes. One way: `h` holds no more than the last 64 bytes it took, because every step shifts it one bit and a byte has left it 64 steps later. So several stretches that follow one another can be rolled over side by side, each by its own `h` that starts at 0 and takes the 64 bytes before its stretch first. The Rust library does this with four, and its tests hold the result to the steps above.
 - Where a chunk ends decides where the next one begins, so a file is chunked in order. Hashing the chunks needs no order, and can use every core.
 
-`spec/fastcdc-vectors/manifest.json` gives, for inputs of several kinds, where each chunk ends and what each chunk and file hashes to.
+`spec/fastcdc-vectors/manifest.json` gives, for inputs of several kinds, where each chunk ends and what each chunk and file hashes to under SHA-256.
 
 ## Showing a part
 
 A sender can show a part of a list without the rest: some of its items, one after another. It sends those items, and for the rest of the list the nodes that stand for them: the **carried nodes**. The items shown and the carried nodes together are a **branch**. A branch that shows one item is that item's Merkle branch.
 
-**To check a branch** that shows items `a` up to `b` of a list of `n` items, work out `node(0, n)` by the shape above, with one more rule that comes first:
+**To check a branch** that shows items `a` up to `b` of a list of `n` items, verify that the branch's `alg` matches the target's `alg`, and work out `node(0, n)` by the shape above using `H`, with one more rule that comes first:
 
 - if none of the items of `node(o, m)` is shown, it is the next carried node.
 
@@ -113,47 +121,47 @@ Every carried node must be used, in that order, and none may be left over. The t
 
 **To answer for one name,** the sender shows the one entry that a search for the name ends at: left of each fork when the name sorts before the fork's name, and right otherwise. The receiver follows the same search as it checks the branch. If the entry shown has the name, that is the entry. If it has another name, the folder has no entry of that name. Either answer is proven, and a folder that was put together out of order cannot show a name at two places.
 
-- **A branch of a file's list:** `count (8) + start (8) + shown (4) + the items shown + carried (2)`, then for each carried node `hash (32) + size (8)`. It shows one item at least.
-- **A branch of a folder's list:** `count (8) + start (8) + shown (4) + the entries shown + carried (2)`, then for each carried node `hash (32) + size (8) + name length (2) + name`. The name length is 0 for the carried node that begins the list, and 1 to 255 for every other. The branch of an empty folder has a count of 0, shows nothing and carries nothing.
+- **A branch of a file's list:** `alg (1) + count (8) + start (8) + shown (4) + the items shown + carried (2)`, then for each carried node `hash (L) + size (8)`. It shows one item at least.
+- **A branch of a folder's list:** `alg (1) + count (8) + start (8) + shown (4) + the entries shown + carried (2)`, then for each carried node `hash (L) + size (8) + name length (2) + name`. The name length is 0 for the carried node that begins the list, and 1 to 255 for every other. The branch of an empty folder has a count of 0, shows nothing and carries nothing.
 - A branch carries 80 nodes at most, and what it shows lies inside its list: `start + shown` is no more than `count`.
 - The size of everything before what a branch shows is the sum of the sizes of the carried nodes on its left. For a file, that is the byte at which the first item shown starts.
 
 ## What a receiver checks
 
-A receiver starts from a root it trusts. It takes a tree from a peer, from a bundle or out of its own store by the same checks:
+A receiver starts from a CID root it trusts, which determines the tree's `alg` and `H`. It takes a tree from a peer, from a bundle or out of its own store by the same checks:
 
-1. **The record** must hash to the root, be well formed, and have totals that are possible.
+1. **The record** must hash under `H` to the root, be well formed, declare the same `alg` as the root, and have totals that are possible for that `alg`.
 2. **A list** is taken only when a list that is already checked names its hash, or the record does. A folder's list must have the hash and the size its parent gives it, with its entries in order. A file's list must have the hash and the size its parent gives it, and its chunks' lengths and their number must fit the way the tree was chunked.
 3. **A chunk** is taken only when a file's list that is already checked names its hash, and only with the length that list gives it.
 4. **A chunk listed twice** must have the same length each time. **A file or folder named twice** must have the same size each time.
 5. **The totals are a budget.** As lists come in, the different chunks, their bytes and the lists' bytes are counted, and the receiver stops as soon as a count goes over what the record says.
 6. **At the end** nothing that is named may be missing, the counts must be exactly those of the record, and no path from the top may pass through more than 128 folders, the top one counted.
 
-- **Parents come first.** A frame never says which hash it belongs under: the receiver works the hash out from the frame's bytes. So nothing is kept before it is tied to the root.
+- **Parents come first.** A frame never says which hash it belongs under: the receiver works the hash out from the frame's bytes using the root's `alg`. So nothing is kept before it is tied to the root.
 - **A list that is named and then fails a check is not kept,** and shows that the tree itself is wrong. The receiver takes nothing more for that tree.
-- **What a receiver holds already, it does not ask for:** a chunk, a file or a whole folder, by its hash, from whatever tree it came.
+- **What a receiver holds already, it does not ask for:** a chunk, a file or a whole folder, by its hash and algorithm, from whatever tree it came.
 - **A file is read whole or not at all.** If a chunk of a stretch is missing, reading it is an error, and never a shorter file.
 - **Bytes that a store holds under a hash they do not have are damaged.** A checker names them by that hash. A receiver may remove them and ask for them again, and so mend a tree that was harmed where it is kept.
 - **Bytes that do have the hash they are kept under are never removed for what a list says of them.** A list that gives a held chunk another length than it has is wrong, and is refused. Before a receiver removes a chunk whose length does not fit, it hashes the chunk's bytes to tell the two apart.
 
 ## Requests
 
-A request starts with one byte that says what is asked.
+A request starts with one byte that says what is asked, followed by `alg (1)` (`0x12` or `0x14`) and the `L`-byte hash.
 
 | First byte | Then | Asks for |
 | --- | --- | --- |
-| `0x30` | `root (32)` | a tree's record |
-| `0x31` | `folder hash (32)` | a folder's whole list |
-| `0x32` | `folder hash (32) + start (8) + count (4)` | a branch of a folder's entries |
-| `0x33` | `folder hash (32) + name length (2) + name` | one name of a folder |
-| `0x34` | `file hash (32)` | a file's whole list |
-| `0x35` | `file hash (32) + start (8) + count (4)` | a branch of a file's list |
-| `0x36` | `file hash (32) + offset (8) + length (8)` | the branch of a file's list that holds those bytes |
-| `0x37` | `file hash (32) + start (8) + count (4)` | chunks of a file, by their numbers |
-| `0x38` | `chunk hash (32)` | one chunk |
-| `0x39` | `file hash (32)` | which chunks of a file the peer holds |
+| `0x30` | `alg (1) + root (L)` | a tree's record |
+| `0x31` | `alg (1) + folder hash (L)` | a folder's whole list |
+| `0x32` | `alg (1) + folder hash (L) + start (8) + count (4)` | a branch of a folder's entries |
+| `0x33` | `alg (1) + folder hash (L) + name length (2) + name` | one name of a folder |
+| `0x34` | `alg (1) + file hash (L)` | a file's whole list |
+| `0x35` | `alg (1) + file hash (L) + start (8) + count (4)` | a branch of a file's list |
+| `0x36` | `alg (1) + file hash (L) + offset (8) + length (8)` | the branch of a file's list that holds those bytes |
+| `0x37` | `alg (1) + file hash (L) + start (8) + count (4)` | chunks of a file, by their numbers |
+| `0x38` | `alg (1) + chunk hash (L)` | one chunk |
+| `0x39` | `alg (1) + file hash (L)` | which chunks of a file the peer holds |
 
-A request is 290 bytes at most.
+A request is 323 bytes at most (`1 + 1 + 64 + 2 + 255`).
 
 ## Answers
 
@@ -179,23 +187,24 @@ An answer is one frame. For chunks it is one frame a chunk, in the file's order,
 - A request is sent as `length (4) + request`.
 - An answer is sent as each of its frames as `length (4) + frame`, and then a length of zero.
 - Requests are answered one at a time, in the order they come. An asker may send requests ahead of their answers. It sends no more than 2,048 bytes of them ahead, so that two ends never wait for each other.
-- A request that is malformed, empty, or longer than 290 bytes ends the connection.
+- A request that is malformed, empty, or longer than 323 bytes ends the connection.
 
 ## A bundle
 
-A bundle is a tree as one stream: the eight bytes `SCIONIC` and `0x01`, then the record, and then every list and every chunk once, each after what names it. Each comes as `length (4) + frame`. A reader holds it to the checks above. A frame that nothing in the tree names is an error, and so is a stream that ends before the tree is whole.
+A bundle is a tree as one stream: the eight bytes `SCIONIC` and `0x02`, then the record, and then every list and every chunk once, each after what names it. Each comes as `length (4) + frame`. A reader holds it to the checks above. A frame that nothing in the tree names is an error, and so is a stream that ends before the tree is whole.
 
 ## Limits
 
 | What | Limit |
 | --- | --- |
+| Hash digest | 32 bytes (`sha2-256`) or 64 bytes (`sha3-512`) |
 | A chunk | 8,388,608 bytes |
 | A list | 2^40 items |
 | A name | 255 bytes |
 | Extra data | 32 values, a name of 64 bytes, a value of 1,024 bytes: 34,946 bytes in all |
-| An entry | 35,244 bytes |
-| A record | 35,012 bytes |
-| A request | 290 bytes |
+| An entry | 35,244 bytes (`sha2-256`), 35,276 bytes (`sha3-512`) |
+| A record | 35,013 bytes (`sha2-256`), 35,045 bytes (`sha3-512`) |
+| A request | 291 bytes (`sha2-256`), 323 bytes (`sha3-512`) |
 | The nodes a branch carries | 80 |
 | Folders inside folders | 128, the top one counted |
 | Sizes and counts | 64 bits. A sum that does not fit is an error. |

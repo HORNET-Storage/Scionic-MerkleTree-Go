@@ -84,18 +84,28 @@ func (h *helpers) give(count int) {
 type Builder struct {
 	store    Store
 	chunking Chunking
+	alg      HashAlg
 	chunker  streamChunker
 	helpers  *helpers
 }
 
-// NewBuilder makes a builder that uses one goroutine for each core on a
-// long file.
+// NewBuilder makes a builder that uses SHA-256 and one goroutine for each core
+// on a long file.
 func NewBuilder(store Store, chunking Chunking) *Builder {
-	return sharingBuilder(store, chunking, helpersForThreads(0))
+	return sharingBuilder(store, chunking, HashAlgSHA256, helpersForThreads(0))
 }
 
-func sharingBuilder(store Store, chunking Chunking, shared *helpers) *Builder {
-	return &Builder{store: store, chunking: chunking, helpers: shared}
+// NewBuilderWithHash makes a builder that hashes the tree with alg and uses one
+// goroutine for each core on a long file.
+func NewBuilderWithHash(store Store, chunking Chunking, alg HashAlg) (*Builder, error) {
+	if !alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	return sharingBuilder(store, chunking, alg, helpersForThreads(0)), nil
+}
+
+func sharingBuilder(store Store, chunking Chunking, alg HashAlg, shared *helpers) *Builder {
+	return &Builder{store: store, chunking: chunking, alg: alg, helpers: shared}
 }
 
 // Threads sets how many goroutines hash and keep the chunks of one file: 1
@@ -111,6 +121,11 @@ func (b *Builder) Threads(threads int) *Builder {
 // Chunking is how this builder chunks files.
 func (b *Builder) Chunking() Chunking {
 	return b.chunking
+}
+
+// Hash is the hash algorithm this builder uses.
+func (b *Builder) Hash() HashAlg {
+	return b.alg
 }
 
 // File splits everything reader gives into chunks, keeps the chunks and the
@@ -134,7 +149,7 @@ func (b *Builder) FileFromBytes(content []byte) (Target, error) {
 	chunks := b.chunking.Cut(content)
 	for len(chunks) > 0 {
 		count := min(len(chunks), chunksAtATime)
-		if err := keepChunks(b.store, b.helpers, chunks[:count], &items); err != nil {
+		if err := keepChunks(b.store, b.alg, b.helpers, chunks[:count], &items); err != nil {
 			return Target{}, err
 		}
 		chunks = chunks[count:]
@@ -166,7 +181,7 @@ func (b *Builder) fileFrom(read func(buffer []byte) (int, error)) (Target, error
 	}
 	var items []ChunkRef
 	err := b.chunker.cut(b.chunking, room, read, func(chunks [][]byte) error {
-		return keepChunks(b.store, b.helpers, chunks, &items)
+		return keepChunks(b.store, b.alg, b.helpers, chunks, &items)
 	})
 	if err != nil {
 		return Target{}, err
@@ -177,7 +192,7 @@ func (b *Builder) fileFrom(read func(buffer []byte) (int, error)) (Target, error
 // keepList keeps the list of a file whose chunks are kept, and says what
 // the file is.
 func (b *Builder) keepList(items []ChunkRef) (Target, error) {
-	list, err := newFileList(items)
+	list, err := newFileList(b.alg, items)
 	if err != nil {
 		return Target{}, err
 	}
@@ -198,7 +213,7 @@ func (b *Builder) keepList(items []ChunkRef) (Target, error) {
 func (b *Builder) Folder(entries []Entry) (Target, error) {
 	sorted := slices.Clone(entries)
 	slices.SortStableFunc(sorted, func(left, right Entry) int { return strings.Compare(left.name, right.name) })
-	list, err := newFolderList(sorted)
+	list, err := newFolderList(b.alg, sorted)
 	if err != nil {
 		return Target{}, err
 	}
@@ -222,6 +237,9 @@ func (b *Builder) Folder(entries []Entry) (Target, error) {
 // tree goes through when it is taken in, and the totals in the record are
 // what those checks counted.
 func (b *Builder) Finish(top Target, extra ExtraData) (Root, error) {
+	if err := top.requireAlg(b.alg); err != nil {
+		return Root{}, err
+	}
 	totals, err := measure(b.store, top, b.chunking)
 	if err != nil {
 		return Root{}, err
@@ -231,7 +249,7 @@ func (b *Builder) Finish(top Target, extra ExtraData) (Root, error) {
 		return Root{}, err
 	}
 	encoded := record.Encode()
-	root := RootOfRecord(encoded)
+	root := RootOfRecord(b.alg, encoded)
 	if err := b.store.Put(StoredRecord, root.Hash(), encoded); err != nil {
 		return Root{}, err
 	}
@@ -240,8 +258,8 @@ func (b *Builder) Finish(top Target, extra ExtraData) (Root, error) {
 
 // keepChunk hashes and keeps one chunk, and says what it is. A chunk that
 // the store holds already is not written again.
-func keepChunk(store Store, chunk []byte) (ChunkRef, error) {
-	item, err := ChunkRefOf(chunk)
+func keepChunk(store Store, alg HashAlg, chunk []byte) (ChunkRef, error) {
+	item, err := ChunkRefOf(alg, chunk)
 	if err != nil {
 		return ChunkRef{}, err
 	}
@@ -260,12 +278,12 @@ func keepChunk(store Store, chunk []byte) (ChunkRef, error) {
 // keepChunks hashes and keeps chunks that follow one another in a file, and
 // adds what they are to items, in their order. Helpers that are free take a
 // share. The chunks are used only until this returns, or panics.
-func keepChunks(store Store, shared *helpers, chunks [][]byte, items *[]ChunkRef) error {
+func keepChunks(store Store, alg HashAlg, shared *helpers, chunks [][]byte, items *[]ChunkRef) error {
 	// A helper is worth starting only for a few chunks of its own.
 	helping := shared.take(len(chunks) / 2)
 	if helping == 0 {
 		for _, chunk := range chunks {
-			item, err := keepChunk(store, chunk)
+			item, err := keepChunk(store, alg, chunk)
 			if err != nil {
 				return err
 			}
@@ -287,7 +305,7 @@ func keepChunks(store Store, shared *helpers, chunks [][]byte, items *[]ChunkRef
 			if index >= int64(len(chunks)) {
 				return
 			}
-			item, err := keepChunk(store, chunks[index])
+			item, err := keepChunk(store, alg, chunks[index])
 			if err != nil {
 				next.Store(int64(len(chunks)))
 			}
@@ -346,12 +364,15 @@ const (
 	LinksSkip
 )
 
-// BuildOptions says how a tree is built from disk. The zero value chunks by
-// content, on every core, and refuses links.
+// BuildOptions says how a tree is built from disk. The zero value hashes with
+// SHA-256, chunks by content, on every core, and refuses links.
 type BuildOptions struct {
 	// Chunking is how files are chunked. The zero value chunks them by content,
 	// as every tree outside a test should be.
 	Chunking Chunking
+	// Hash is the hash algorithm used throughout the tree. The zero value
+	// defaults to HashAlgSHA256.
+	Hash HashAlg
 	// Extra is extra data for the tree's record.
 	Extra ExtraData
 	// Timestamp writes the time of building into the record. Two builds of
@@ -382,6 +403,10 @@ func Build(store Store, path string, options BuildOptions) (Root, error) {
 // BuildWith builds a tree as Build does, and asks entryExtra for the extra
 // data of every entry.
 func BuildWith(store Store, path string, options BuildOptions, entryExtra EntryExtra) (Root, error) {
+	alg, err := resolveHashAlg(options.Hash)
+	if err != nil {
+		return Root{}, err
+	}
 	extra := options.Extra
 	if options.Timestamp {
 		stamp, err := timestamp(time.Now())
@@ -396,7 +421,11 @@ func BuildWith(store Store, path string, options BuildOptions, entryExtra EntryE
 	if err != nil {
 		return Root{}, ioError("look at", path, err)
 	}
-	builder := NewBuilder(store, options.Chunking).Threads(options.Workers)
+	builder, err := NewBuilderWithHash(store, options.Chunking, alg)
+	if err != nil {
+		return Root{}, err
+	}
+	builder.Threads(options.Workers)
 	if !info.IsDir() {
 		top, err := builder.FileAt(path)
 		if err != nil {
@@ -412,7 +441,7 @@ func BuildWith(store Store, path string, options BuildOptions, entryExtra EntryE
 	}
 	folders, fileTargets, err := func() ([]builtFolder, []Target, error) {
 		defer top.release()
-		return walkAndChunk(store, options.Chunking, top, options.Links, options.Workers)
+		return walkAndChunk(store, options.Chunking, alg, top, options.Links, options.Workers)
 	}()
 	if err != nil {
 		return Root{}, err
@@ -804,14 +833,14 @@ type chunkedFile struct {
 // walkAndChunk finds every folder and every file under top, and chunks and
 // keeps the files while they are found, several at once. It gives the
 // folders, and what each file is.
-func walkAndChunk(store Store, chunking Chunking, top *held, links Links, threads int) ([]builtFolder, []Target, error) {
+func walkAndChunk(store Store, chunking Chunking, alg HashAlg, top *held, links Links, threads int) ([]builtFolder, []Target, error) {
 	threads = workerCount(threads)
 	// A goroutine that has no file left gives itself up to help with the
 	// long files that are still being chunked.
 	shared := newHelpers(0)
 	if threads == 1 {
 		// One goroutine walks and chunks in turn.
-		builder := sharingBuilder(store, chunking, shared)
+		builder := sharingBuilder(store, chunking, alg, shared)
 		var targets []Target
 		folders, _, err := walk(top, links, func(batch *fileBatch) error {
 			defer batch.folder.release()
@@ -839,7 +868,7 @@ func walkAndChunk(store Store, chunking Chunking, top *held, links Links, thread
 		// With no file left, or gone, it is one more that may help with the
 		// long files that are still being chunked.
 		defer shared.give(1)
-		builder := sharingBuilder(store, chunking, shared)
+		builder := sharingBuilder(store, chunking, alg, shared)
 		var firstError error
 		for {
 			batch := queue.next()

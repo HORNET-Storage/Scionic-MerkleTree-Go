@@ -222,12 +222,12 @@ func TestAnInsertReusesMostChunks(t *testing.T) {
 	edited := slices.Concat(base[:16<<20], payload, base[16<<20:])
 	inBase := map[Hash]bool{}
 	for _, chunk := range FastCDCV1.Cut(base) {
-		inBase[HashOf(chunk)] = true
+		inBase[SHA256(chunk)] = true
 	}
 	chunks := FastCDCV1.Cut(edited)
 	fresh := 0
 	for _, chunk := range chunks {
-		if !inBase[HashOf(chunk)] {
+		if !inBase[SHA256(chunk)] {
 			fresh++
 		}
 	}
@@ -363,8 +363,8 @@ func TestEveryCaseIsChunkedWhereTheManifestSays(t *testing.T) {
 		for _, chunk := range FastCDCV1.Cut(data) {
 			end += len(chunk)
 			ends = append(ends, end)
-			hashes = append(hashes, HashOf(chunk).Hex())
-			item, err := ChunkRefOf(chunk)
+			hashes = append(hashes, SHA256(chunk).Hex())
+			item, err := ChunkRefOf(HashAlgSHA256, chunk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +377,7 @@ func TestEveryCaseIsChunkedWhereTheManifestSays(t *testing.T) {
 			t.Fatalf("%s: the chunks' hashes", entry.Name)
 		}
 		// And so the file has the hash that the manifest gives it.
-		list, err := NewFileList(items)
+		list, err := NewFileList(HashAlgSHA256, items)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,12 +406,12 @@ func TestAnEditChangesOnlyTheChunksAroundIt(t *testing.T) {
 		edits++
 		inBase := map[Hash]bool{}
 		for _, chunk := range FastCDCV1.Cut(manifest.input(t, entry.Base)) {
-			inBase[HashOf(chunk)] = true
+			inBase[SHA256(chunk)] = true
 		}
 		var shared []bool
 		fresh := 0
 		for _, chunk := range FastCDCV1.Cut(manifest.input(t, entry.Name)) {
-			isShared := inBase[HashOf(chunk)]
+			isShared := inBase[SHA256(chunk)]
 			shared = append(shared, isShared)
 			if !isShared {
 				fresh++
