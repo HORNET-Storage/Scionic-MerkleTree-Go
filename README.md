@@ -697,3 +697,23 @@ Each time is the median of five rounds. Lower is faster, and the times of those 
 - **Each library's `roundtrip` brings its own store on disk.** All three keep each thing as a file named by its hash, write it under another name first, and lend what they read from memory that they use again. Rust's and Swift's can also read a chunk straight into the library's memory, which Go's library doesn't ask for. They are not the same code.
 - **A store in memory keeps a copy of every chunk,** and on Windows the fresh memory for each costs more than the copy into it. Fetching and bundling into a store in memory measure that too.
 - **One machine, one system.** Nothing here was measured on Linux or macOS, or on another disk.
+
+### Version 3.0.0: SHA-256 and SHA3-512 on macOS
+
+Measured in memory on a 1 GiB file on an Apple M6 (12 cores, macOS 27.2.1) with Go 1.26.12, Rust 1.100.1 (`--release`), and Swift 6.4.2 (`-c release`) across rotating rounds. Compared against `v2.5.6` on the same machine, adding algorithm tags and 64-byte hash support introduced no measurable regression for SHA-256.
+
+| Step (1 GiB, in memory) | Go | Rust | Swift |
+| --- | ---: | ---: | ---: |
+| **SHA-256 (default, median of 5 rounds)** | | | |
+| Content-defined chunking, one core | 0.170 s | **0.160 s** | 0.164 s |
+| SHA-256 of its chunks, one core | 0.300 s | 0.297 s | **0.295 s** |
+| Building its tree into a store in memory, every core | 0.203 s | 0.092 s | **0.085 s** |
+| Verifying every byte of the tree, every core | **0.035 s** | **0.035 s** | **0.035 s** |
+| Fetching the tree into a second store, as from a peer | 0.367 s | 0.108 s | **0.100 s** |
+| Writing the tree as a bundle, and reading that into a third store | 0.684 s | 0.608 s | **0.566 s** |
+| **SHA3-512 (NIST Category 5, median of 3 rounds)** | | | |
+| SHA3-512 of its chunks, one core | **1.656 s** | 1.823 s | 1.948 s |
+| Building its tree into a store in memory, every core | 0.391 s | **0.313 s** | 0.319 s |
+| Verifying every byte of the tree, every core | **0.213 s** | 0.288 s | 0.276 s |
+| Fetching the tree into a second store, as from a peer | 1.709 s | 0.569 s | **0.510 s** |
+| Writing the tree as a bundle, and reading that into a third store | 3.559 s | 1.262 s | **1.099 s** |
