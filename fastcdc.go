@@ -11,7 +11,7 @@ import (
 //     Use this by default so files deduplicate uniformly across the network.
 //   - fastcdc-256k-v1 (backup for poor or constrained connections): 64 KiB
 //     min, 256 KiB target, 2 MiB max. Shares the exact same frozen gear table
-//     as fastcdc-v1 with sizes and masks scaled down by 8x.
+//     as fastcdc-v1 with MIN and TARGET 8x smaller and MAX 4x smaller.
 //
 // The Rust library's code and the vectors under spec/fastcdc-vectors and
 // spec/fastcdc-256k-vectors define their exact bytes, and this file is held

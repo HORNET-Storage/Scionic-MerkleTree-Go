@@ -27,14 +27,14 @@ Scionic Merkle Trees maintain the advantages of IPFS Merkle DAGs with the slim M
   - [Stores](#stores)
   - [Errors](#errors)
   - [Words Used in the API](#words-used-in-the-api)
-  - [Performance](#performance)
+  - [Performance (v2.5.6 Baseline on Windows)](#performance-v256-baseline-on-windows)
   - [Security](#security)
   - [Known Limitations](#known-limitations)
   - [Specification and Test Vectors](#specification-and-test-vectors)
   - [Other Implementations](#other-implementations)
   - [Development](#development)
   - [License](#license)
-  - [Benchmark: Go, Rust and Swift](#benchmark-go-rust-and-swift)
+  - [Benchmark: Go, Rust and Swift (v2.5.6 Baseline)](#benchmark-go-rust-and-swift-v256-baseline)
 
 ## Scionic Merkle Trees: The Best of Both Worlds
 
@@ -54,7 +54,7 @@ The number of hashes required for a Merkle proof in a Classic Merkle Tree grows 
 
 ### Scionic Merkle Trees vs. IPFS Merkle DAGs
 
-Merkle DAGs were developed as a solution to incorporate folders of files, addressing a key limitation of Classic Merkle Trees. However, this structure has its own challenge: to securely download a single file chunk, you must download the hash of every other file chunk inside the folder it's stored in. Each parent leaf keeps growing as the folder grows, even though the size of each Merkle chunk should always remain the same.
+Merkle DAGs were developed as a solution to incorporate folders of files, addressing a key limitation of Classic Merkle Trees. However, when a flat folder lists its entries or a file lists its chunks in one node, verifying a single item requires downloading the whole parent listing. Each parent leaf keeps growing as the folder or file grows, even though the size of each Merkle chunk should stay small.
 
 Scionic Merkle Trees resolve this flaw, because each Scionic parent leaf is itself chunked using a Classic Merkle Tree, ensuring every part of the Scionic Merkle Tree is uniformly small. In the most extreme cases of P2P decentralization, a user could retrieve each Merkle branch from a different source without needing to download the entire parent leaf first.
 
@@ -64,9 +64,9 @@ Like Merkle DAGs, Scionic Merkle Trees can accommodate storing folders of files.
 
 ### Content-Defined File Chunking
 
-Files are split into chunks with content-defined chunking (FastCDC): chunk boundaries are derived from the bytes themselves rather than from fixed offsets, so identical content produces identical chunks no matter where it appears. Editing a large file no longer shifts every boundary after the edit: only the chunks around the edit change, and every other chunk is reused.
+Files are split into chunks with content-defined chunking (FastCDC): chunk boundaries are derived from the bytes themselves rather than from fixed offsets, so editing a large file typically changes only the chunks around the edit rather than shifting every later boundary, and unchanged chunks are reused.
 
-Chunk sizes are bounded: by default (`fastcdc-v1`), more than 512 KiB, 2 MiB target (~2.27 MiB mean on random data), and 8 MiB at most, with only a file's last chunk allowed to be smaller. **Use `fastcdc-v1` by default for maximum deduplication across the network.** A smaller backup profile (`fastcdc-256k-v1`: 64 KiB min, 256 KiB target, 2 MiB max) is also available strictly for poor or constrained connections where downloading 8 MiB chunks risks delay or timeout — just as `sha3-512` is a post-quantum backup to default `sha2-256` (files chunked with `fastcdc-256k-v1` do not deduplicate chunks against files chunked with `fastcdc-v1`). No crafted content can produce a flood of tiny chunks or one giant chunk to stall producers, verifiers or transports. Both profiles share the same frozen gear table in [`spec/FORMAT.md`](spec/FORMAT.md) and are pinned by the vectors in [`spec/fastcdc-vectors`](spec/fastcdc-vectors) and [`spec/fastcdc-256k-vectors`](spec/fastcdc-256k-vectors), so every implementation cuts the same bytes at the same places.
+Chunk sizes are bounded: by default (`fastcdc-v1`), more than 512 KiB, 2 MiB target (~2.27 MiB mean on random data), and 8 MiB at most, with only a file's last chunk allowed to be smaller. **Use `fastcdc-v1` by default for maximum deduplication across the network.** A smaller backup profile (`fastcdc-256k-v1`: 64 KiB min, 256 KiB target, 2 MiB max) is also available strictly for poor or constrained connections where downloading 8 MiB chunks risks delay or timeout — just as `sha3-512` is a post-quantum backup to default `sha2-256` (different profiles usually cut multi-chunk files differently and reduce chunk deduplication, though single-chunk files up to 64 KiB and matching tail chunks still share hashes under the same hash algorithm). No crafted content can produce a flood of tiny chunks or one giant chunk to stall producers, verifiers or transports. Both profiles share the same frozen gear table in [`spec/FORMAT.md`](spec/FORMAT.md) and are pinned by the vectors in [`spec/fastcdc-vectors`](spec/fastcdc-vectors) and [`spec/fastcdc-256k-vectors`](spec/fastcdc-256k-vectors), so every implementation cuts the same bytes at the same places.
 
 ### Deduplication at Every Level
 
@@ -76,7 +76,7 @@ A hash covers what a thing is, and never where it sits:
 - **A file's hash** covers the ordered list of its chunks. It does not cover the file's name.
 - **A folder's hash** covers its entries: each name with the hash under it. It does not cover the folder's own name.
 
-So the same chunk, the same file and the same folder have the same hash in every tree that uses the same hash algorithm. A store keeps each of them once, and a sync skips whatever the receiver already holds, whichever tree it first arrived with. A renamed file, a copied folder, and a new version of a large file that changes a few megabytes each cost only what is new.
+So the same chunk, the same file (under the same hash algorithm and identical chunk list), and the same folder have the same hash in every tree that uses the same hash algorithm. A store keeps each of them once, and a sync skips whatever the receiver already holds, whichever tree it first arrived with. A renamed file, a copied folder, and a new version of a large file that changes a few megabytes typically cost only what is new.
 
 ### Chunked Parent Leaves
 
@@ -87,7 +87,7 @@ Within each parent leaf, the list of children is organized as a Classic Merkle T
 
 The top of each tree is its Classic Merkle root. The hash of a folder or of a file covers three things: how many items its list has, its size in bytes, and its Classic Merkle root. That hash is what a parent holds for its child, and what the tree's record holds for the folder or file on top. In the pictures above, every folder and file shows those three in a box, and every link by hash ends at that box.
 
-A large file has far more chunks than most folders have entries: about 500,000 for a file of a terabyte. A file of 512 KiB or less is a single chunk, and its tree is that one leaf.
+A large file has far more chunks than most folders have entries: about 500,000 for a file of a terabyte. A non-empty file of 512 KiB or less (64 KiB under `fastcdc-256k-v1`) is a single chunk, and its tree is that one leaf; an empty file has no chunks.
 
 ### File Chunk Downloading with Chunked Parent Leaves
 
@@ -123,7 +123,7 @@ A folder's entries are sorted by name, and every fork of the folder's Merkle tre
 go run ./examples/proofsizes
 ```
 
-Scionic Merkle Trees incorporate Classic Merkle Trees within their structure, so their branches grow logarithmically: each time a folder or a file doubles in size, a branch through it grows by one step. In stark contrast, a parent leaf in an IPFS Merkle DAG grows linearly, because the hash of every child must be downloaded to check any one of them.
+Scionic Merkle Trees incorporate Classic Merkle Trees within their structure, so their branches grow logarithmically: each time a folder or a file doubles in size, a branch through it grows by one step. By contrast, a flat parent leaf in a plain Merkle DAG grows linearly with the number of children in that node.
 
 ## Syncing by File Hash and Chunk Number
 
@@ -133,7 +133,7 @@ A Scionic Merkle Tree says what is in it. The root names what is on top, a folde
 - **a range of a file's bytes**, for which only the chunks that hold those bytes are sent;
 - **one name of a folder**, or a range of its entries.
 
-A chunk's number is its position in its file's list, and the file's hash covers that list, so nobody can lie about a number. A file's hash is the same in every tree, so the same request means the same thing wherever the file appears.
+A chunk's number is its position in its file's list, and the file's hash covers that list, so nobody can lie about a number. Under the same hash algorithm and chunk list, a file's hash is the same in every tree, so the same request means the same thing wherever the file appears.
 
 ### Negentropy Symbiosis
 
@@ -146,23 +146,24 @@ This library provides LeafSync, including `FetchFile` / `FetchFileWith` for fetc
 
 A phone can read one file out of a tree of terabytes and hold almost nothing. Which chunks of a file a peer holds is one bit per chunk: about 60 KB for a file of a terabyte. Different ranges of one file can be requested from different peers at the same time.
 
-**Everything is verified on arrival.** Every answer is checked against a hash that has already been checked, all the way back to the root, before it is kept or passed on. Nothing is trusted because of who sent it.
+**Everything accepted is verified on arrival.** Every record, list, branch, and chunk accepted under a trusted root or target is checked against a hash that has already been checked before it is kept or passed on. Availability bitmaps (`Have`) and refusals carry no content proof and are treated strictly as peer hints. Nothing is trusted because of who sent it.
 
 ## What's New in 3.0.0
 
 Version 3.0.0 introduces **Nostr-native `nsci1...` Bech32 roots**, **hash algorithm modularity** across both the Classic Merkle Tree inside every parent leaf and the entire Merkle DAG, a **poor-bandwidth FastCDC backup profile**, **unified streaming + indexed-seekable `SCIONIC\x02` bundles (`BundleStore`)**, and **`FetchFile`** for Negentropy symbiosis. It does not read trees made by 2.5.x, and records, branches, requests and bundles carry the algorithm explicitly.
 
 - **Nostr-native `nsci1...` Bech32 roots (zero IPFS CID baggage).**
-  - Every root encodes `[0x01, alg, digest...]` as canonical lowercase BIP-173 / NIP-19 Bech32 with HRP `nsci` (`Root.String`, `ParseRoot`, `Root.Bytes`, `ParseRootBytes`).
+  - Every root encodes `[0x01, alg, digest...]` as canonical lowercase Bech32 (checksum constant `1`, fixed lengths `66` or `117` chars, matching NIP-19's lowercase convention without BIP-173's 90-char cap) with HRP `nsci` (`Root.String`, `ParseRoot`, `Root.Bytes`, `ParseRootBytes`). The checksum is a transcription aid (guaranteed to catch up to 4 character substitutions in SHA-256 roots and up to 3 in SHA3-512 roots); always authenticate expected roots independently.
   - **`sha2-256`** (`HashAlgSHA256`, code `0x12`, **standard default**): 32-byte digest, `nsci1qyf...` (66 characters). Hardware-accelerated and universal.
-  - **`sha3-512`** (`HashAlgSHA3_512`, code `0x14`, **post-quantum backup**): 64-byte digest, `nsci1qy2...` (117 characters). NIST Category 5 post-quantum collision and preimage security.
+  - **`sha3-512`** (`HashAlgSHA3_512`, code `0x14`, **post-quantum backup**): 64-byte digest, `nsci1qy2...` (117 characters). Chosen to target NIST Category 5 post-quantum collision and preimage security margins (FIPS 202).
+  - Both algorithms use the exact same left-complete Classic Merkle Tree, the same domain-separation marks (`0x00`/`0x01`/`0x02`/`0x03`/`0x10`/`0x11`/`0x20`), and the exact same frozen FastCDC gear table.
 - **Standard `fastcdc-v1` chunking + `fastcdc-256k-v1` poor-bandwidth backup.**
   - `FastCDCV1` / `FastCDCV1Chunking()` (512 KiB min / 2 MiB target / 8 MiB max) remains the standard default everywhere so the network maximizes chunk deduplication.
   - `FastCDC256kV1` / `FastCDC256kV1Chunking()` (64 KiB min / 256 KiB target / 2 MiB max) is provided strictly as a backup for poor connections where 8 MiB chunks risk delay or timeout — analogous to `HashAlgSHA3_512` as a backup to `HashAlgSHA256`.
-  - Both algorithms use the exact same left-complete Classic Merkle Tree, the same domain-separation marks (`0x00`/`0x01`/`0x02`/`0x03`/`0x10`/`0x11`/`0x20`), and the exact same frozen FastCDC gear table.
+  - Unknown `chunking` values fail closed: 3.0 readers refuse records naming unknown chunking profiles until upgraded.
 - **Unified streaming + indexed-seekable `SCIONIC\x02` bundles and `BundleStore`.**
-  - `Export` writes frames parent-first (so `Import` still streams and verifies every object as it arrives with zero seeking) and appends a sorted fixed-width index plus a 28-byte `SCIONIDX` trailer at EOF.
-  - `BundleStore` (`OpenBundleStore`, `NewBundleStore`) opens any bundle directly as a read-only `Store` in O(1) seeks and serves random-access reads, verification, or `Responder` queries in O(log N) seeks without unpacking.
+  - `Export` writes frames in canonical preorder depth-first parent-first order (so `Import` still streams and verifies every object as it arrives with zero seeking, and verifies the sorted index against the streamed frames in O(1) extra memory) and appends a sorted fixed-width index plus a 28-byte `SCIONIDX` trailer at EOF.
+  - `BundleStore` (`OpenBundleStore`, `NewBundleStore`) opens any bundle directly as a read-only `Store` in O(1) seeks and serves random-access reads or `Responder` queries in O(log N) seeks per indexed lookup without unpacking (full-tree `Verify` still reads every unique object in the tree).
 - **Direct single-file sync for Negentropy symbiosis.**
   - `FetchFile` and `FetchFileWith` take a single file `Target` and `Chunking` mode (for example from Nostr Negentropy set reconciliation), verify and store the `FileList`, skip chunks already held, and fetch only missing chunk ranges.
 - **Self-describing wire, strict marshaling & hardening.**
@@ -541,9 +542,9 @@ The API and the specification use the same words as this page. This is where eac
 | `store.go` | The `Store` interface, and a store in memory. |
 | `disk.go` and the three beside it | Holding a folder open, so that nothing below it is reached through a link. |
 
-## Performance
+## Performance (v2.5.6 Baseline on Windows)
 
-Measured on a Windows 11 laptop with Go 1.27: each figure is the median of the five rounds of the [benchmark](#benchmark-go-rust-and-swift) at the end of this file. The two programs named in the tables print the same figures on any machine.
+Measured on a Windows 11 laptop with **version 2.5.6** and Go 1.27: each figure is the median of the five rounds of the [v2.5.6 benchmark](#benchmark-go-rust-and-swift-v256-baseline) at the end of this file (see [Version 3.0.0: SHA-256 and SHA3-512 on macOS](#version-300-sha-256-and-sha3-512-on-macos) below for 3.0.0 numbers). The two programs named in the tables print the same figures on any machine.
 
 | Into a store in memory (`examples/speed`) | |
 | --- | ---: |
@@ -608,14 +609,14 @@ The exact rules are in [`spec/FORMAT.md`](spec/FORMAT.md), under "What a receive
 - **Links, special files and file permissions are not stored.** An entry's extra data has room for a caller to record a mode.
 - **A responder that tells a peer which chunks of a file it holds looks into its store for each of them.** `Responder.Have(false)` switches that off for one that serves strangers.
 - **A responder keeps up to 64 MiB of recently opened lists per cache** by estimated decoded bytes (`Responder.Recent`).
-- **A connection has to hold 2,048 bytes of requests on their way,** which every connection over a network does. Go's `net.Pipe` and `io.Pipe` hold nothing: between a `StreamPeer` and a `Serve` they work all the same, and for an answerer of another make there is `StreamPeer.Ahead(0)`.
+- **`StreamPeer` sends up to a 2,048-byte half-duplex window of requests ahead of reading their answers** (`RequestsAheadBytes`, always at least one request). Network sockets buffer that window on their own; Go's unbuffered `net.Pipe` and `io.Pipe` hold nothing, where `Serve`'s 4,096-byte request buffer absorbs the window for a `StreamPeer`, and `StreamPeer.Ahead(0)` sends one request at a time for an answerer of another make that reads one request before writing its answer.
 - **On Windows, opening a file so that it cannot be led astray costs more than a plain open.** With every core at work it does not show. While a folder is being read on Windows, other programs cannot rename or delete it.
 - **On systems that are neither Unix nor Windows, a folder is not held open,** and a link that is swapped in while a folder is read can be followed.
 
 ## Specification and Test Vectors
 
 - [`spec/FORMAT.md`](spec/FORMAT.md) is the format: what every hash covers, what a receiver checks, the bytes of every request and answer, and the limits.
-- [`spec/vectors/manifest.json`](spec/vectors/manifest.json) holds the shared vectors, which the Rust library makes and every implementation is held to, byte for byte: 13 whole trees with every one of their bytes (8 SHA-256 and 5 SHA3-512, covering fixed, `fastcdc-v1`, and `fastcdc-256k-v1`), 12 branches of them, 11 lookups of a name, 23 requests with their answers, 3 exchanges on a connection, and 110 forged inputs that must be refused. [`spec/vectors/README.md`](spec/vectors/README.md) says how a library reads the file.
+- [`spec/vectors/manifest.json`](spec/vectors/manifest.json) holds the shared vectors, which the Rust library makes and every implementation is held to, byte for byte: 13 whole trees with every one of their bytes (8 SHA-256 and 5 SHA3-512, covering fixed, `fastcdc-v1`, and `fastcdc-256k-v1`), 12 branches of them, 11 lookups of a name, 23 requests with their answers, 3 exchanges on a connection, and 128 forged inputs that must be refused. [`spec/vectors/README.md`](spec/vectors/README.md) says how a library reads the file.
 - [`spec/fastcdc-vectors/manifest.json`](spec/fastcdc-vectors/manifest.json) pins where 11 files are chunked under default `fastcdc-v1`, and [`spec/fastcdc-256k-vectors/manifest.json`](spec/fastcdc-256k-vectors/manifest.json) pins 11 cases under backup `fastcdc-256k-v1`.
 
 The files under `spec/` are the Rust library's, copied byte for byte. The tests check the vectors' own hash before they use them.
@@ -646,9 +647,9 @@ The three pictures of this file are drawn by [`docs/pictures/pictures.mjs`](docs
 
 Released under the MIT License: see [`LICENSE`](LICENSE).
 
-## Benchmark: Go, Rust and Swift
+## Benchmark: Go, Rust and Swift (v2.5.6 Baseline)
 
-The three libraries, measured one after another on the same machine and the same files. None of them is fastest at everything:
+The three libraries at **version 2.5.6**, measured one after another on the same Windows 11 machine and the same files. None of them was fastest at everything in that 2.5.6 run:
 
 - **Swift** is fastest at chunking a file, at building its tree in memory, at fetching a tree from one store in memory into another, at building a tree from ten large files, and at building a tree again from the copy written out to disk.
 - **Rust** is fastest at writing a tree as a bundle and reading it back, and at building a tree from 20,000 small files.
@@ -722,7 +723,7 @@ Each time is the median of five rounds. Lower is faster, and the times of those 
 
 ### Version 3.0.0: SHA-256 and SHA3-512 on macOS
 
-Measured in memory on a 1 GiB file on an Apple Silicon Mac with Go 1.26.12, Rust 1.100.1 (`--release`), and Swift 6.4.2 (`-c release`) across rotating rounds. Compared against `v2.5.6` on the same machine, adding algorithm tags and 64-byte hash support introduced no measurable regression for SHA-256.
+Measured in memory on a 1 GiB file on an Apple Silicon Mac with Go 1.26.12, Rust 1.100.1 (`--release`), and Swift 6.4.2 (`-c release`) across rotating rounds (pre-index `SCIONIC\x02` bundle layout for the two bundle rows; the trailing index adds 45/77 bytes per unique object — under 0.005% of a 1 GiB file). Compared against `v2.5.6` on the same machine, adding algorithm tags and 64-byte hash support introduced no measurable regression for SHA-256.
 
 | Step (1 GiB, in memory) | Go | Rust | Swift |
 | --- | ---: | ---: | ---: |

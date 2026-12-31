@@ -420,12 +420,12 @@ function tree(mode) {
 
   // The boxes.
   p.rect(root.x, root.y, root.w, root.h, { id: 'root', rx: root.h / 2, fill: branch ? C.green : C.sky });
-  p.text(cx, root.y + 25, [{ s: 'Root', weight: 700 }, { s: 'bafkrei…', mono: true, dx: 12 }, { s: 'the hash of the record', dx: 12 }], { size: 16.5, fill: C.dark, anchor: 'middle', in: 'root' });
+  p.text(cx, root.y + 25, [{ s: 'Root', weight: 700 }, { s: 'nsci1…', mono: true, dx: 12 }, { s: 'the hash of the record', dx: 12 }], { size: 16.5, fill: C.dark, anchor: 'middle', in: 'root' });
   {
     const look = boxLook('record');
     p.rect(record.x, record.y, record.w, record.h, { id: 'record', rx: 12, fill: look.fill, stroke: look.stroke, sw: look.sw });
     p.text(cx, record.y + 27, [{ s: 'Record', weight: 600, size: 18 }, { s: 'what is on top, and how much the tree holds', fill: look.ink2, dx: 10 }], { size: 14.5, fill: look.ink, anchor: 'middle', in: 'record' });
-    p.text(cx, record.y + 50, 'kind · size · hash · chunks · chunk bytes · list bytes · extra data', { size: 14.5, fill: look.ink, anchor: 'middle', in: 'record' });
+    p.text(cx, record.y + 50, 'alg · kind · size · hash · chunks · chunk bytes · list bytes · extra data', { size: 14.5, fill: look.ink, anchor: 'middle', in: 'record' });
   }
   // A folder and a file are told apart by their outlines. A folder's box has a
   // tab over its top left corner, as a folder has, and a file's box has its top

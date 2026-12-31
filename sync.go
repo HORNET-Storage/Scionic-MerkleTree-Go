@@ -765,18 +765,48 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 		start uint64
 		items []ChunkRef
 	}
-	for len(missing) > 0 {
+	head := 0
+	var retry []missingChunk
+	retryHead := 0
+	nextPending := func() (missingChunk, bool) {
+		if retryHead < len(retry) {
+			item := retry[retryHead]
+			retryHead++
+			return item, true
+		}
+		if head < len(missing) {
+			item := missing[head]
+			head++
+			return item, true
+		}
+		return missingChunk{}, false
+	}
+	peekPending := func() (missingChunk, bool) {
+		if retryHead < len(retry) {
+			return retry[retryHead], true
+		}
+		if head < len(missing) {
+			return missing[head], true
+		}
+		return missingChunk{}, false
+	}
+	for retryHead < len(retry) || head < len(missing) {
 		var runs []chunkRun
-		cursor := 0
-		for cursor < len(missing) && len(runs) < requestsPerRound {
-			start := missing[cursor].index
-			items := []ChunkRef{missing[cursor].item}
-			cursor++
-			for cursor < len(missing) &&
-				len(items) < fileChunksPerRequest &&
-				missing[cursor].index == start+uint64(len(items)) {
-				items = append(items, missing[cursor].item)
-				cursor++
+		for len(runs) < requestsPerRound {
+			first, ok := nextPending()
+			if !ok {
+				break
+			}
+			start := first.index
+			items := []ChunkRef{first.item}
+			for len(items) < fileChunksPerRequest {
+				want := start + uint64(len(items))
+				next, hasNext := peekPending()
+				if !hasNext || next.index != want {
+					break
+				}
+				nextPending()
+				items = append(items, next.item)
 			}
 			runs = append(runs, chunkRun{start: start, items: items})
 		}
@@ -835,7 +865,7 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 			}
 		}
 
-		var nextMissing []missingChunk
+		var leftovers []missingChunk
 		for place, run := range runs {
 			got := taken[place]
 			if got < len(run.items) {
@@ -843,15 +873,23 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 					return nil, peerError("does not hold what the file needs")
 				}
 				for offset := got; offset < len(run.items); offset++ {
-					nextMissing = append(nextMissing, missingChunk{
+					leftovers = append(leftovers, missingChunk{
 						index: run.start + uint64(offset),
 						item:  run.items[offset],
 					})
 				}
 			}
 		}
-		nextMissing = append(nextMissing, missing[cursor:]...)
-		missing = nextMissing
+		if len(leftovers) > 0 {
+			if retryHead < len(retry) {
+				leftovers = append(leftovers, retry[retryHead:]...)
+			}
+			retry = leftovers
+			retryHead = 0
+		} else if retryHead == len(retry) {
+			retry = retry[:0]
+			retryHead = 0
+		}
 	}
 
 	return list, nil
@@ -1260,15 +1298,16 @@ func (e *exportIndex) writeSorted(out io.Writer) error {
 	return nil
 }
 
-// Export writes a whole tree to out as one stream: the SCIONIC\x02 header, the
-// record, every list and every chunk once (each after what names it), a
-// zero-length end-of-frames sentinel, a sorted fixed-width lookup index, and a
-// 28-byte SCIONIDX trailer.
+// Export writes a whole tree to out as one deterministic stream: the
+// SCIONIC\x02 header, the record, every list and every chunk once (in
+// preorder depth-first parent-first order), a zero-length end-of-frames
+// sentinel, a sorted fixed-width lookup index, and a 28-byte SCIONIDX
+// trailer.
 //
 // [Import] streams and verifies the bundle sequentially without seeking;
-// [BundleStore] seeks directly into the sorted index for O(log N) random-access
-// reads without unpacking. If out has a Flush method, as a buffered writer has,
-// it is called once the bundle is written.
+// [BundleStore] seeks directly into the sorted index for O(log N)
+// random-access reads per lookup without unpacking. If out has a Flush method,
+// as a buffered writer has, it is called once the bundle is written.
 func Export(store Store, root Root, out io.Writer) error {
 	record, err := RecordOf(store, root)
 	if err != nil {
@@ -1411,8 +1450,11 @@ func Export(store Store, root Root, out io.Writer) error {
 // Import reads a bundle that Export wrote, and takes the tree with this root
 // from it into a store. Every frame goes through the same checks as a frame
 // from a peer, and the index and trailer are verified in a single sequential
-// pass without seeking. A frame for something the store holds already is
-// passed over. A frame that nothing in the tree names is an error.
+// pass without seeking (including full constant-memory verification that
+// every index row matches the streamed frames). A frame for something the
+// store holds already is passed over. A frame that nothing in the tree names
+// is an error. A refused import may leave valid objects verified before the
+// failure in the store.
 func Import(store Store, root Root, from io.Reader) (*Summary, error) {
 	return ImportWith(store, root, from, IntakeOptions{})
 }
@@ -1437,6 +1479,9 @@ func ImportWith(store Store, root Root, from io.Reader, options IntakeOptions) (
 	if err != nil {
 		return nil, err
 	}
+	if err := intake.enableBundleCheck(); err != nil {
+		return nil, err
+	}
 	offset := uint64(len(BundleMagic))
 	var framesSeen uint64
 	for {
@@ -1450,21 +1495,26 @@ func ImportWith(store Store, root Root, from io.Reader, options IntakeOptions) (
 		if next == nextClosed {
 			return nil, invalid("a bundle ended before its index")
 		}
+		frameOffset := offset
 		nextOffset, ok := addChecked(offset, 4+uint64(len(frame)))
 		if !ok {
 			return nil, sizeOverflow("bundle offset")
 		}
 		offset = nextOffset
 		framesSeen++
-		if _, err := intake.Accept(frame); err != nil {
+		if _, err := intake.acceptAt(frame, frameOffset); err != nil {
 			return nil, err
 		}
+	}
+	bundleCheck := intake.takeBundleCheck()
+	if bundleCheck == nil {
+		return nil, invariant("bundle stream check missing after import")
 	}
 	summary, err := intake.Finish()
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyStreamBundleFooter(input, root, summary, offset, framesSeen); err != nil {
+	if err := verifyStreamBundleFooter(input, root, summary, offset, framesSeen, bundleCheck); err != nil {
 		return nil, err
 	}
 	return summary, nil
@@ -1488,8 +1538,9 @@ func readStreamBundleExact(input *steady, buf []byte) error {
 
 // verifyStreamBundleFooter validates the sorted bundle index and 28-byte
 // trailer in O(1) memory on a streaming reader positioned immediately after
-// the 0u32 end-of-frames sentinel.
-func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, framesEnd, framesSeen uint64) error {
+// the 0u32 end-of-frames sentinel, proving that every index entry matches the
+// streamed frames.
+func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, framesEnd, framesSeen uint64, bundleCheck *bundleStreamCheck) error {
 	alg := root.Alg()
 	dlen := alg.DigestLen()
 	expectedEntries, ok := addChecked(1, summary.Folders)
@@ -1508,7 +1559,7 @@ func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, frames
 		return err
 	}
 	entryCount := binary.BigEndian.Uint64(countBytes[:])
-	if entryCount != expectedEntries || entryCount > framesSeen {
+	if entryCount != expectedEntries || entryCount > framesSeen || bundleCheck.uniqueFrames != expectedEntries {
 		return invalid("a bundle index entry count does not match the tree")
 	}
 
@@ -1526,7 +1577,11 @@ func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, frames
 		}
 		if idx == 0 {
 			rootHash := root.Hash()
-			if tag != byte(FrameRecord) || frameOffset != uint64(len(BundleMagic)) || !bytes.Equal(digest, rootHash.rawBytes()) {
+			if tag != byte(FrameRecord) ||
+				frameOffset != uint64(len(BundleMagic)) ||
+				!bundleCheck.hasRecord ||
+				frameLen != bundleCheck.recordFrameLen ||
+				!bytes.Equal(digest, rootHash.rawBytes()) {
 				return invalid("a bundle index must begin with the tree record at offset 8")
 			}
 		} else {
@@ -1537,8 +1592,12 @@ func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, frames
 				return invalid("a bundle index is not strictly sorted by kind and digest")
 			}
 		}
+		bundleCheck.subIndex(tag, digest, frameOffset, frameLen)
 		prevTag = tag
 		copy(prevDigest[:dlen], digest)
+	}
+	if !bundleCheck.isBalanced() {
+		return invalid("a bundle index does not match its frames")
 	}
 
 	var trailer [BundleTrailerBytes]byte

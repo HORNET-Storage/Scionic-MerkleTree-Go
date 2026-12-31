@@ -571,7 +571,7 @@ func TestAWayOfChunkingHasOneSpellingAndHoldsChunksToItsLengths(t *testing.T) {
 		}
 	}
 	for _, tag := range []string{
-		"", "fastcdc-v2", "FASTCDC-V1", "FASTCDC-256K-V1", "fastcdc-256k-v2", "fastcdc-v1 ", " fastcdc-v1",
+		"", "no-such-chunker", "unknown-profile-v99", "FASTCDC-V1", "FASTCDC-256K-V1", "fastcdc-v1 ", " fastcdc-v1",
 		"fastcdc-256k-v1 ", " fastcdc-256k-v1", "fixed-", "fixed-0", "fixed-016", "fixed-+16", "fixed--16",
 		"fixed-16 ", "fixed-2m", "fixed-1e3", "fixed-8388609", "fixed-99999999", "fixed-4294967297", "fixed-18446744073709551617", "Fixed-16",
 	} {
@@ -1099,6 +1099,20 @@ func TestReservedScionicExtraPrefixRefusedByBuildersAndAcceptedByReaders(t *test
 	}
 	if got, ok := decoded.Text("scionic.future"); !ok || got != "1" {
 		t.Fatalf("decoded scionic.future = %q, %v", got, ok)
+	}
+
+	// Passing decoded scionic.* metadata into constructors or builders is refused.
+	store := NewMemoryStore()
+	builder := NewBuilder(store, FastCDCV1)
+	top := must[Target](t)(builder.Folder(nil))
+	if _, err := NewEntry("child", top, decoded); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("NewEntry with decoded scionic.* = %v, want ErrInvalidData", err)
+	}
+	if _, err := NewRecord(top, Totals{}, FastCDCV1, decoded); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("NewRecord with decoded scionic.* = %v, want ErrInvalidData", err)
+	}
+	if _, err := builder.Finish(top, decoded); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Builder.Finish with decoded scionic.* = %v, want ErrInvalidData", err)
 	}
 }
 

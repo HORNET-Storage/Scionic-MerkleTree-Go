@@ -1,7 +1,11 @@
 package scionic
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
+	"math/bits"
 	"slices"
 	"sync/atomic"
 )
@@ -107,22 +111,83 @@ type intakeMode struct {
 	allowFixed bool
 }
 
+// bundleStreamCheck is a constant-memory keyed multiset accumulator verifying
+// that a streamed SCIONIC\x02 bundle's sorted index matches the exact (tag,
+// digest, frameOffset, frameLen) of every unique first-occurrence frame seen
+// on the stream.
+type bundleStreamCheck struct {
+	key            [32]byte
+	acc            [4]uint64
+	uniqueFrames   uint64
+	recordFrameLen uint32
+	hasRecord      bool
+}
+
+func newBundleStreamCheck() (*bundleStreamCheck, error) {
+	check := &bundleStreamCheck{}
+	if _, err := rand.Read(check.key[:]); err != nil {
+		return nil, invariant("failed to seed bundle stream check")
+	}
+	return check, nil
+}
+
+func (c *bundleStreamCheck) rowWords(tag byte, digest []byte, offset uint64, frameLen uint32) [4]uint64 {
+	var buf [32 + 1 + MaxDigestBytes + 8 + 4]byte
+	dlen := len(digest)
+	copy(buf[:32], c.key[:])
+	buf[32] = tag
+	copy(buf[33:33+dlen], digest)
+	binary.BigEndian.PutUint64(buf[33+dlen:41+dlen], offset)
+	binary.BigEndian.PutUint32(buf[41+dlen:45+dlen], frameLen)
+	sum := sha256.Sum256(buf[:45+dlen])
+	return [4]uint64{
+		binary.LittleEndian.Uint64(sum[0:8]),
+		binary.LittleEndian.Uint64(sum[8:16]),
+		binary.LittleEndian.Uint64(sum[16:24]),
+		binary.LittleEndian.Uint64(sum[24:32]),
+	}
+}
+
+func (c *bundleStreamCheck) addFrame(tag byte, digest []byte, offset uint64, frameLen uint32) {
+	words := c.rowWords(tag, digest, offset, frameLen)
+	var carry uint64
+	for idx := range c.acc {
+		c.acc[idx], carry = bits.Add64(c.acc[idx], words[idx], carry)
+	}
+	c.uniqueFrames++
+}
+
+func (c *bundleStreamCheck) subIndex(tag byte, digest []byte, offset uint64, frameLen uint32) {
+	words := c.rowWords(tag, digest, offset, frameLen)
+	var borrow uint64
+	for idx := range c.acc {
+		c.acc[idx], borrow = bits.Sub64(c.acc[idx], words[idx], borrow)
+	}
+}
+
+func (c *bundleStreamCheck) isBalanced() bool {
+	return c.acc == [4]uint64{}
+}
+
 type folderSlot struct {
-	size  uint64
-	order uint64
-	held  bool
+	size     uint64
+	order    uint64
+	held     bool
+	streamed bool
 	// inside are the folders directly inside this one.
 	inside []Hash
 }
 
 type fileSlot struct {
-	size  uint64
-	order uint64
-	held  bool
+	size     uint64
+	order    uint64
+	held     bool
+	streamed bool
 }
 
 type chunkSlot struct {
-	length uint32
+	length   uint32
+	streamed bool
 	// wanted says that the chunk is not held, and wantedAt where it was
 	// first listed: the file, by the order it was named in, and the
 	// chunk's number there.
@@ -173,6 +238,24 @@ type Intake struct {
 	chunker   *streamChunker
 	// failed: a step that changes what the intake knows failed half way.
 	failed bool
+	// bundleCheck: constant-memory index-to-frame check active during
+	// streaming bundle import.
+	bundleCheck *bundleStreamCheck
+}
+
+func (i *Intake) enableBundleCheck() error {
+	check, err := newBundleStreamCheck()
+	if err != nil {
+		return err
+	}
+	i.bundleCheck = check
+	return nil
+}
+
+func (i *Intake) takeBundleCheck() *bundleStreamCheck {
+	check := i.bundleCheck
+	i.bundleCheck = nil
+	return check
 }
 
 // NewIntake starts taking in the tree with this root. If the store holds
@@ -823,14 +906,18 @@ func (i *Intake) rechunk(list *FileList) error {
 // is an error: one that nothing names, one that is malformed, and one that
 // does not have the size it was given.
 func (i *Intake) Accept(frame []byte) (Accepted, error) {
-	return i.accept(frame, nil)
+	return i.accept(frame, nil, 0, false)
+}
+
+func (i *Intake) acceptAt(frame []byte, offset uint64) (Accepted, error) {
+	return i.accept(frame, nil, offset, true)
 }
 
 // AcceptExpected takes one frame, which has to be exactly expected: the
 // answer to what was asked. Anything else is refused, and nothing of it is
 // kept.
 func (i *Intake) AcceptExpected(frame []byte, expected Arrived) (Accepted, error) {
-	return i.accept(frame, &expected)
+	return i.accept(frame, &expected, 0, false)
 }
 
 // taking runs a step that changes what the intake knows of its tree. If the
@@ -843,7 +930,7 @@ func (i *Intake) taking(step func() error) error {
 	return err
 }
 
-func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
+func (i *Intake) accept(frame []byte, expected *Arrived, frameOffset uint64, hasOffset bool) (Accepted, error) {
 	if i.failed {
 		return Accepted{}, &Error{kind: kindIntakeFailed}
 	}
@@ -867,26 +954,34 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		if RootOfRecord(alg, frame) != i.root {
 			return Accepted{}, hashMismatch("a record")
 		}
-		if i.record != nil {
-			return Accepted{What: what}, nil
+		kept := false
+		if i.record == nil {
+			record, err := DecodeRecord(frame)
+			if err != nil {
+				return Accepted{}, err
+			}
+			if record.Alg() != alg {
+				return Accepted{}, invalid("a record uses another hash algorithm than its root")
+			}
+			if err := i.checkChunkingAllowed(record.Chunking()); err != nil {
+				return Accepted{}, err
+			}
+			if err := i.store.Put(StoredRecord, i.root.Hash(), frame); err != nil {
+				return Accepted{}, err
+			}
+			if err := i.taking(func() error { return i.begin(record) }); err != nil {
+				return Accepted{}, err
+			}
+			kept = true
 		}
-		record, err := DecodeRecord(frame)
-		if err != nil {
-			return Accepted{}, err
+		if hasOffset && i.bundleCheck != nil && !i.bundleCheck.hasRecord {
+			frameLen := uint32(len(frame))
+			i.bundleCheck.recordFrameLen = frameLen
+			i.bundleCheck.hasRecord = true
+			rootHash := i.root.Hash()
+			i.bundleCheck.addFrame(byte(FrameRecord), rootHash.rawBytes(), frameOffset, frameLen)
 		}
-		if record.Alg() != alg {
-			return Accepted{}, invalid("a record uses another hash algorithm than its root")
-		}
-		if err := i.checkChunkingAllowed(record.Chunking()); err != nil {
-			return Accepted{}, err
-		}
-		if err := i.store.Put(StoredRecord, i.root.Hash(), frame); err != nil {
-			return Accepted{}, err
-		}
-		if err := i.taking(func() error { return i.begin(record) }); err != nil {
-			return Accepted{}, err
-		}
-		return Accepted{What: what, Kept: true}, nil
+		return Accepted{What: what, Kept: kept}, nil
 	case FrameFolderList:
 		if _, err := i.recorded(); err != nil {
 			return Accepted{}, err
@@ -900,28 +995,36 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 			return Accepted{}, err
 		}
 		slot := i.folders[list.Hash()]
+		kept := false
 		switch {
 		case slot == nil:
 			return Accepted{}, notWanted("a folder's list")
 		case slot.held:
-			return Accepted{What: what}, nil
+			// Already held; still tracked once for bundle index verification.
 		case slot.size != list.Size():
 			return Accepted{}, sizeMismatch("a folder", slot.size, list.Size())
-		}
-		// The list is kept only once all it says has passed.
-		err = i.taking(func() error {
-			if err := i.admitFolder(list); err != nil {
-				return err
+		default:
+			// The list is kept only once all it says has passed.
+			err = i.taking(func() error {
+				if err := i.admitFolder(list); err != nil {
+					return err
+				}
+				if err := i.store.Put(StoredFolderList, list.Hash(), body); err != nil {
+					return err
+				}
+				return i.drain()
+			})
+			if err != nil {
+				return Accepted{}, err
 			}
-			if err := i.store.Put(StoredFolderList, list.Hash(), body); err != nil {
-				return err
-			}
-			return i.drain()
-		})
-		if err != nil {
-			return Accepted{}, err
+			kept = true
 		}
-		return Accepted{What: what, Kept: true}, nil
+		if hasOffset && i.bundleCheck != nil && !slot.streamed {
+			slot.streamed = true
+			hash := list.Hash()
+			i.bundleCheck.addFrame(byte(FrameFolderList), hash.rawBytes(), frameOffset, uint32(len(frame)))
+		}
+		return Accepted{What: what, Kept: kept}, nil
 	case FrameFileList:
 		if _, err := i.recorded(); err != nil {
 			return Accepted{}, err
@@ -935,25 +1038,33 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 			return Accepted{}, err
 		}
 		slot := i.files[list.Hash()]
+		kept := false
 		switch {
 		case slot == nil:
 			return Accepted{}, notWanted("a file's list")
 		case slot.held:
-			return Accepted{What: what}, nil
+			// Already held; still tracked once for bundle index verification.
 		case slot.size != list.Size():
 			return Accepted{}, sizeMismatch("a file", slot.size, list.Size())
-		}
-		// The list is kept only once all it says has passed.
-		err = i.taking(func() error {
-			if err := i.admitFile(list); err != nil {
-				return err
+		default:
+			// The list is kept only once all it says has passed.
+			err = i.taking(func() error {
+				if err := i.admitFile(list); err != nil {
+					return err
+				}
+				return i.store.Put(StoredFileList, list.Hash(), body)
+			})
+			if err != nil {
+				return Accepted{}, err
 			}
-			return i.store.Put(StoredFileList, list.Hash(), body)
-		})
-		if err != nil {
-			return Accepted{}, err
+			kept = true
 		}
-		return Accepted{What: what, Kept: true}, nil
+		if hasOffset && i.bundleCheck != nil && !slot.streamed {
+			slot.streamed = true
+			hash := list.Hash()
+			i.bundleCheck.addFrame(byte(FrameFileList), hash.rawBytes(), frameOffset, uint32(len(frame)))
+		}
+		return Accepted{What: what, Kept: kept}, nil
 	case FrameChunk:
 		if _, err := i.recorded(); err != nil {
 			return Accepted{}, err
@@ -970,18 +1081,26 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		if !listed {
 			return Accepted{}, notWanted("a chunk")
 		}
-		if !slot.wanted {
-			return Accepted{What: what}, nil
+		kept := false
+		if slot.wanted {
+			if uint64(slot.length) != uint64(len(body)) {
+				return Accepted{}, sizeMismatch("a chunk", uint64(slot.length), uint64(len(body)))
+			}
+			if err := i.store.Put(StoredChunk, hash, body); err != nil {
+				return Accepted{}, err
+			}
+			i.wantedChunks.remove(slot.wantedAt)
+			slot.wanted = false
+			slot.wantedAt = place{}
+			i.chunks[hash] = slot
+			kept = true
 		}
-		if uint64(slot.length) != uint64(len(body)) {
-			return Accepted{}, sizeMismatch("a chunk", uint64(slot.length), uint64(len(body)))
+		if hasOffset && i.bundleCheck != nil && !slot.streamed {
+			slot.streamed = true
+			i.chunks[hash] = slot
+			i.bundleCheck.addFrame(byte(FrameChunk), hash.rawBytes(), frameOffset, uint32(len(frame)))
 		}
-		if err := i.store.Put(StoredChunk, hash, body); err != nil {
-			return Accepted{}, err
-		}
-		i.wantedChunks.remove(slot.wantedAt)
-		i.chunks[hash] = chunkSlot{length: slot.length}
-		return Accepted{What: what, Kept: true}, nil
+		return Accepted{What: what, Kept: kept}, nil
 	}
 	return Accepted{}, invalid("a frame that no tree is taken in by")
 }

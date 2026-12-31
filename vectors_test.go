@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +20,7 @@ import (
 // bytes: every root, record, list, chunk, branch, answer and exchange. And it
 // has to refuse every input that the manifest says must be refused.
 
-const vectorsManifestSHA256 = "ac5760b7e4dc7f48f14709230684c1bc69d7b82b6905325b160e8016093bdbfb"
+const vectorsManifestSHA256 = "5722a102a1f7df99e1e70ccc6288681741db984e59ed4204613c9811f37f1347"
 
 type vectorsManifest struct {
 	Format     string           `json:"format"`
@@ -123,6 +123,7 @@ type vectorRefused struct {
 	What     string        `json:"what"`
 	Bytes    string        `json:"bytes"`
 	Alg      string        `json:"alg"`
+	Root     string        `json:"root"`
 	Chunking string        `json:"chunking"`
 	Against  *vectorTarget `json:"against"`
 	Name     string        `json:"name"`
@@ -681,7 +682,7 @@ func TestTheExchangeOfTheSharedVectorsIsTheSameOnAConnection(t *testing.T) {
 
 func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Refused) < 110 {
+	if len(manifest.Refused) < 128 {
 		t.Fatal("the manifest lists too few inputs that must be refused")
 	}
 	kinds := map[string]int{}
@@ -741,6 +742,16 @@ func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 			_, err = DecodeFrame(content)
 		case "root":
 			_, err = ParseRoot(forged.Text)
+		case "bundle":
+			root, parseErr := ParseRoot(forged.Root)
+			if parseErr != nil {
+				t.Fatalf("%s: %s: bad root %q: %v", forged.As, forged.What, forged.Root, parseErr)
+			}
+			var opts IntakeOptions
+			if strings.HasPrefix(forged.Chunking, "fixed-") {
+				opts.AllowFixedChunking = true
+			}
+			_, err = ImportWith(NewMemoryStore(), root, bytes.NewReader(content), opts)
 		default:
 			t.Fatalf("the manifest offers something as %q, which these tests do not know", forged.As)
 		}
@@ -748,7 +759,7 @@ func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 			t.Errorf("taken, and it must be refused: %s: %s", forged.As, forged.What)
 		}
 	}
-	for _, kind := range []string{"record", "file-list", "file-list-chunking", "folder-list", "file-branch", "folder-branch", "folder-name", "request", "frame", "root"} {
+	for _, kind := range []string{"record", "file-list", "file-list-chunking", "folder-list", "file-branch", "folder-branch", "folder-name", "request", "frame", "root", "bundle"} {
 		if kinds[kind] == 0 {
 			t.Errorf("the manifest offers nothing as %q", kind)
 		}

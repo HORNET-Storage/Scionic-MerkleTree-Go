@@ -730,3 +730,67 @@ func TestFetchFileSyncsSingleFilesVerifiesChunksAndSkipsHeld(t *testing.T) {
 		t.Fatalf("sound chunk was harmed or removed: found=%v err=%v", found, err)
 	}
 }
+
+type oneChunkPeer struct {
+	source   *MemoryStore
+	list     *FileList
+	requests int
+}
+
+func (p *oneChunkPeer) Ask(request []byte, limit int, onFrame func(frame []byte) error) error {
+	p.requests++
+	decoded, err := DecodeRequest(request)
+	if err != nil {
+		return err
+	}
+	switch decoded.Kind {
+	case AskFile:
+		raw, found, err := p.source.Get(StoredFileList, decoded.Hash)
+		if err != nil || !found {
+			return err
+		}
+		frame := FileListFrame(raw)
+		if err := within(limit, frame); err != nil {
+			return err
+		}
+		return onFrame(frame)
+	case AskChunks:
+		item := p.list.Items()[decoded.Start]
+		raw, found, err := p.source.Get(StoredChunk, item.Hash)
+		if err != nil || !found {
+			return err
+		}
+		frame := ChunkFrame(raw)
+		if err := within(limit, frame); err != nil {
+			return err
+		}
+		return onFrame(frame)
+	default:
+		return nil
+	}
+}
+
+func TestFetchFileHandlesOneChunkPerReplyInOrder(t *testing.T) {
+	source := NewMemoryStore()
+	fixed := must[Chunking](t)(FixedChunking(16))
+	builder := NewBuilder(source, fixed)
+	payload := corpusBytes("slow-peer-file", 16*150+5)
+	file := must[Target](t)(builder.FileFromBytes(payload))
+	list := must[*FileList](t)(FileOf(source, file))
+	if list.Count() != 151 {
+		t.Fatalf("list.Count() = %d, want 151", list.Count())
+	}
+
+	dest := NewMemoryStore()
+	peer := &oneChunkPeer{source: source, list: list}
+	got := must[*FileList](t)(FetchFileWith(dest, file, fixed, peer, fixedIntakeOptions()))
+	if got.Count() != 151 {
+		t.Fatalf("fetched list count = %d, want 151", got.Count())
+	}
+	if read := must[[]byte](t)(ReadFileBytes(dest, file)); !bytes.Equal(read, payload) {
+		t.Fatal("fetched payload mismatch")
+	}
+	if peer.requests != 152 {
+		t.Fatalf("peer.requests = %d, want 152", peer.requests)
+	}
+}

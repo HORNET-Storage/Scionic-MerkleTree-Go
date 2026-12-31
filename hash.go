@@ -526,20 +526,26 @@ func RootOfRecord(alg HashAlg, record []byte) Root {
 // 117 characters for SHA3-512) with version 0x01 and a supported hash
 // algorithm is accepted.
 func ParseRoot(text string) (Root, error) {
-	notARoot := &Error{kind: kindInvalidRoot, Detail: first128(text)}
+	notARoot := func() error {
+		detail := first128(text)
+		if strings.Contains(strings.ToLower(text), "nsec1") {
+			detail = "<redacted nsec>"
+		}
+		return &Error{kind: kindInvalidRoot, Detail: detail}
+	}
 	if len(text) != 66 && len(text) != 117 {
-		return Root{}, notARoot
+		return Root{}, notARoot()
 	}
 	payload, err := bech32DecodeLower(RootHRP, text)
 	if err != nil {
-		return Root{}, notARoot
+		return Root{}, notARoot()
 	}
 	root, err := ParseRootBytes(payload)
 	if err != nil {
-		return Root{}, notARoot
+		return Root{}, notARoot()
 	}
 	if root.String() != text {
-		return Root{}, notARoot
+		return Root{}, notARoot()
 	}
 	return root, nil
 }

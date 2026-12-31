@@ -353,6 +353,18 @@ func (e ExtraData) Without(name string) ExtraData {
 	return ExtraData{pairs}
 }
 
+// checkNoReserved rejects any reserved "scionic." key. Used when assembling
+// new entries and records so decoded metadata carrying future "scionic." keys
+// cannot be silently written into newly built trees.
+func (e ExtraData) checkNoReserved() error {
+	for _, pair := range e.pairs {
+		if strings.HasPrefix(pair.name, ReservedExtraPrefix) {
+			return invalid(`extra data names starting with "scionic." are reserved`)
+		}
+	}
+	return nil
+}
+
 // Get gives a copy of the value of this name.
 func (e ExtraData) Get(name string) ([]byte, bool) {
 	at, found := e.find(name)
@@ -580,6 +592,9 @@ func NewEntry(name string, target Target, extra ExtraData) (Entry, error) {
 	if !target.Alg().Valid() {
 		return Entry{}, invalid("an unknown hash algorithm")
 	}
+	if err := extra.checkNoReserved(); err != nil {
+		return Entry{}, err
+	}
 	return Entry{name: name, target: target, extra: extra}, nil
 }
 
@@ -790,8 +805,11 @@ var FastCDCV1 = Chunking{}
 // be smaller.
 //
 // Prefer [FastCDCV1] unless smaller chunks are explicitly needed for
-// poor-bandwidth transport: trees built with this profile do not share chunk
-// hashes with trees built with fastcdc-v1.
+// poor-bandwidth transport: trees built with this profile usually cut
+// multi-chunk files differently from fastcdc-v1, reducing chunk
+// deduplication across the network (single-chunk files up to 64 KiB and
+// identical tail chunks still share chunk hashes under the same hash
+// algorithm).
 var FastCDC256kV1 = Chunking{kind: chunkingFastCDC256kV1}
 
 // FastCDCV1Chunking returns the standard default fastcdc-v1 chunking mode.
@@ -1972,6 +1990,9 @@ func NewRecord(top Target, totals Totals, chunking Chunking, extra ExtraData) (*
 		return nil, invalid("an unknown hash algorithm")
 	}
 	if err := chunking.check(); err != nil {
+		return nil, err
+	}
+	if err := extra.checkNoReserved(); err != nil {
 		return nil, err
 	}
 	extra, err := extra.Without(ChunkingKey).WithText(ChunkingKey, chunking.Tag())

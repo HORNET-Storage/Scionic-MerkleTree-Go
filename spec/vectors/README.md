@@ -17,7 +17,7 @@ A file is its parts, joined. A file with no parts has no bytes.
 
 - **`trees`:** whole trees. Each has a name, the hash algorithm (`hash`, `"sha2-256"` or `"sha3-512"`), the way it was chunked (`chunking`), the record's other extra values (`extra`), and what is on top (`top`): a file as its parts, or a folder as its entries, each with a name, its own extra values if it has any, and a file or folder under it. An extra value is given as text.
   - A library builds the tree from that, and must arrive at the `root`, the `record`, the totals (`size`, `chunks`, `chunk_bytes`, `list_bytes`), every list in `lists` with its hash, size and bytes, and every chunk in `chunk_list` with its hash and length.
-  - `lists` and `chunk_list` are in the order a bundle holds them: each after what names it. The bundle itself is given by its length and its SHA-256.
+  - `lists` and `chunk_list` are in canonical bundle order (preorder depth-first in byte-sorted entry order, each file's unemitted chunks immediately after its list, each unique object once). The bundle itself is given by its length and its SHA-256.
 - **`branches`:** parts of the tree named in `tree`, as they are shown. Each gives the file or folder it is a part of (`of`, with `kind`, `alg`, `hash`, `size`), the items shown (`start` up to `end`), and the `frame`. A library makes the same frame, and checks it against `of`. For a file, the branch starts at byte `starts_at_byte`.
 - **`names`:** one name of a folder, as it is answered. `found` says whether the folder has the name. Either way the frame proves it.
 - **`answers`:** requests (including an unknown request tag answered with `Refusal::NotSupported`), and the frames that the holder of the tree named in `tree` answers with.
@@ -29,6 +29,7 @@ A file is its parts, joined. A file with no parts has no bytes.
   - `file-branch`, `folder-branch`: reading the branch, or checking it against the file or folder in `against`, is an error.
   - `folder-name`: the branch is offered as the answer for `name` in the folder in `against`, and is no answer for it.
   - `root`: `text` is no root.
+  - `bundle`: streaming `import` under `root` (with `fixed` opt-in when `chunking` is `fixed-*`) refuses `bytes`.
 
 ## Where files are chunked
 
@@ -46,4 +47,4 @@ When the format changes on purpose:
 SCIONIC_WRITE_VECTORS=1 cargo test --locked --offline --test vectors
 ```
 
-Then read what changed in the two files. A forged vector is written only once the library has refused it.
+Then read what changed in the three manifest files (`vectors/manifest.json`, `fastcdc-vectors/manifest.json`, and `fastcdc-256k-vectors/manifest.json`; `fastcdc-vectors` keeps its frozen cut boundaries and rederives file hashes, while the other two are generated). A forged vector is written only once the library has refused it.

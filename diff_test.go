@@ -1,7 +1,9 @@
 package scionic
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,5 +304,100 @@ func TestDiffSupportsSHA3_512AndRefusesCrossAlgorithm(t *testing.T) {
 	}
 	if _, err := Diff(store, old512, Root{}); !errors.Is(err, ErrInvalidData) {
 		t.Fatalf("Diff with zero new root was not refused: %v", err)
+	}
+}
+
+func TestDiffRejectsMismatchedFolderSizeWithoutExponentialBlowup(t *testing.T) {
+	store := NewMemoryStore()
+	builder := NewBuilder(store, smallChunks(t))
+	file := must[Target](t)(builder.FileFromBytes([]byte("hello")))
+	leaf := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "f", file)}))
+	oldCur := leaf
+	for range 24 {
+		oldCur = must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a", oldCur),
+			plainEntry(t, "b", oldCur),
+		}))
+	}
+	oldRoot := must[Root](t)(builder.Finish(oldCur, ExtraData{}))
+
+	// Forge an unverified second tree whose inner folder claims size + 1 for the same hash.
+	lyingLeaf := Target{
+		Kind: KindFolder,
+		Hash: leaf.Hash,
+		Size: leaf.Size + 1,
+	}
+	newCur := lyingLeaf
+	for range 24 {
+		list := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{
+			plainEntry(t, "a", newCur),
+			plainEntry(t, "b", newCur),
+		}))
+		if err := store.Put(StoredFolderList, list.Hash(), list.Encode()); err != nil {
+			t.Fatal(err)
+		}
+		newCur = list.Target()
+	}
+	forgedRecord := must[*Record](t)(NewRecord(newCur, Totals{}, smallChunks(t), ExtraData{})).Encode()
+	newRoot := RootOfRecord(HashAlgSHA256, forgedRecord)
+	if err := store.Put(StoredRecord, newRoot.Hash(), forgedRecord); err != nil {
+		t.Fatal(err)
+	}
+
+	// Must reject on the mismatched size immediately instead of recursing 2^24 times.
+	if _, err := DiffWithin(store, oldRoot, newRoot, 10); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("DiffWithin with mismatched folder size = %v, want ErrSizeMismatch", err)
+	}
+}
+
+func TestDiffBoundsChangeBytesAndMemoizesRepeatedFolderPairs(t *testing.T) {
+	store := NewMemoryStore()
+	builder := NewBuilder(store, smallChunks(t))
+	f1 := must[Target](t)(builder.FileFromBytes([]byte("v1")))
+	f2 := must[Target](t)(builder.FileFromBytes([]byte("v2")))
+	var bigExtra ExtraData
+	for i := range 30 {
+		bigExtra = must[ExtraData](t)(bigExtra.With(fmt.Sprintf("k%02d", i), bytes.Repeat([]byte{'x'}, 1000)))
+	}
+	// 1 changed entry with ~30 KB extra data (~60 KB per ChangeChanged).
+	oldLeaf := must[Target](t)(builder.Folder([]Entry{must[Entry](t)(NewEntry("item", f1, bigExtra))}))
+	newLeaf := must[Target](t)(builder.Folder([]Entry{must[Entry](t)(NewEntry("item", f2, bigExtra))}))
+
+	oldCur, newCur := oldLeaf, newLeaf
+	// 2^12 = 4,096 places -> 4,096 * 60 KB = ~240 MB > 64 MiB byte cap.
+	for range 12 {
+		oldCur = must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a", oldCur),
+			plainEntry(t, "b", oldCur),
+		}))
+		newCur = must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a", newCur),
+			plainEntry(t, "b", newCur),
+		}))
+	}
+	oldRoot := must[Root](t)(NewBuilder(store, smallChunks(t)).Finish(oldCur, ExtraData{}))
+	newRoot := must[Root](t)(NewBuilder(store, smallChunks(t)).Finish(newCur, ExtraData{}))
+
+	// Small count limit succeeds cleanly with memoization.
+	smallOld, smallNew := oldLeaf, newLeaf
+	for range 4 {
+		smallOld = must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a", smallOld),
+			plainEntry(t, "b", smallOld),
+		}))
+		smallNew = must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a", smallNew),
+			plainEntry(t, "b", smallNew),
+		}))
+	}
+	sOld := must[Root](t)(NewBuilder(store, smallChunks(t)).Finish(smallOld, ExtraData{}))
+	sNew := must[Root](t)(NewBuilder(store, smallChunks(t)).Finish(smallNew, ExtraData{}))
+	if changes := must[[]Change](t)(DiffWithin(store, sOld, sNew, 100)); len(changes) != 16 {
+		t.Fatalf("small DAG diff returned %d changes, want 16", len(changes))
+	}
+
+	// Byte cap triggers before RAM can explode, even when count limit is 1,000,000.
+	if _, err := Diff(store, oldRoot, newRoot); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("Diff over 64 MiB byte cap = %v, want ErrLimitExceeded", err)
 	}
 }

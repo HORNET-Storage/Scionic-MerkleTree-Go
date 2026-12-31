@@ -17,8 +17,15 @@ import (
 // (so Import can stream and verify it without seeking) and ends with a sorted
 // fixed-width lookup index plus a 28-byte trailer. BundleStore reads that
 // trailer in O(1) seeks and serves any record, list, or chunk straight out of
-// the bundle in O(log N) seeks without unpacking or loading the index into
-// memory.
+// the bundle in O(log N) seeks per lookup without unpacking or loading the
+// index into memory.
+//
+// Like any [Store], low-level [BundleStore.Get] and [BundleStore.Lend] calls
+// check frame bounds, kind, and length without re-hashing every returned
+// payload; higher-level readers ([Verify], [Lookup], [ReadFile], [Responder])
+// verify every hash against a trusted root or target. Callers invoking
+// Store.Get or Store.Lend directly on an untrusted bundle must check the hash
+// themselves.
 
 const maxBundleEntryBytes = 1 + MaxDigestBytes + 8 + 4
 
@@ -161,9 +168,14 @@ func readFramePayload(r io.ReadSeeker, kind Stored, frameOffset uint64, frameLen
 //
 // Opening a bundle performs O(1) seeks to validate the magic header, footer
 // trailer, end-of-frames sentinel, and root record. Subsequent lookups binary
-// search the sorted fixed-width index in O(log N) seeks with O(1) memory, so
-// large bundles can be inspected, verified, read by range, or served via
-// [Responder] without unpacking them first.
+// search the sorted fixed-width index in O(log N) seeks per lookup with O(1)
+// memory, so large bundles can be inspected, verified, read by range, or
+// served via [Responder] without unpacking them first.
+//
+// Like any [Store], [BundleStore.Get] and [BundleStore.Lend] check frame
+// bounds, kind, and length without re-hashing every returned payload;
+// higher-level readers ([Verify], [Lookup], [ReadFile], [Responder]) verify
+// every hash against a trusted root or target.
 //
 // A BundleStore is safe for concurrent use by multiple goroutines.
 type BundleStore struct {

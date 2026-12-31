@@ -333,6 +333,23 @@ func TestOnlyTheOneSpellingOfARootIsRead(t *testing.T) {
 	if _, err := ParseRoot(strings.Repeat("n", 200)); !errors.Is(err, ErrInvalidRoot) || !errors.As(err, &told) || len(told.Detail) != 128 {
 		t.Fatalf("long invalid root was not cut to 128 chars: %v (len %d)", err, len(told.Detail))
 	}
+	// Accidentally pasting a Nostr private key must never echo it into the error text.
+	for _, fakeNsec := range []string{
+		"nsec1k4fjezmzu47jcg2rqdmzgexl6xvflmtgg3h394lntekatqe5puqssanuuq",
+		"NSEC1K4FJEZMZU47JCG2RQDMZGEXL6XVFLMTGG3H394LNTEKATQE5PUQSSANUUQ",
+	} {
+		_, err := ParseRoot(fakeNsec)
+		if !errors.Is(err, ErrInvalidRoot) {
+			t.Fatalf("ParseRoot(%q) = %v, want ErrInvalidRoot", fakeNsec, err)
+		}
+		msg := err.Error()
+		if strings.Contains(strings.ToLower(msg), "k4fjezmzu") {
+			t.Fatalf("secret leaked in error: %s", msg)
+		}
+		if !strings.Contains(msg, "<redacted nsec>") {
+			t.Fatalf("unexpected error: %s", msg)
+		}
+	}
 	for _, other := range others {
 		if _, err := ParseRoot(other); err == nil {
 			t.Errorf("%q was read as a root", other)

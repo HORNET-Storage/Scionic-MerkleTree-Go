@@ -63,7 +63,7 @@ A list's hash is the top of a classic Merkle tree over its items. Every node of 
   - if `m` is 1, it is the leaf of item `o`;
   - otherwise `k` is the largest power of two that is less than `m`, and it is the fork of `node(o, k)` and `node(o + k, m - k)`.
 - **The list hash** of a list of `n` items is the hash of `node(0, n)`. A list of one item has its leaf's hash. An empty list has `L` zero bytes, and a size of 0.
-- A list has 2^40 items at most (the bound for list trees and branch proofs). A whole list sent as one length-prefixed frame (`length (4)`) cannot exceed 4,294,967,294 bytes of body: at most 119,304,647 items for a SHA-256 file list or 63,161,283 items for a SHA3-512 file list (and a folder list whose entries carry maximum extra data reaches that frame limit around 123,000–131,000 entries).
+- A list has 2^40 items at most (the bound for list trees and branch proofs). A whole list sent as one length-prefixed frame (`length (4)`) cannot exceed 4,294,967,294 bytes of body: at most 119,304,647 items for a SHA-256 file list or 63,161,283 items for a SHA3-512 file list (and a folder list whose entries carry maximum extra data reaches that frame limit around 122,000 entries).
 
 The first bytes differ for every kind of node, so a leaf is never taken for a fork, nor a file's node for a folder's. A fork covers sizes and counts, so a list of another length never has the same hash. A folder's fork covers a name, so a name has one place in a folder: the one a search for it ends at ("Showing a part").
 
@@ -80,10 +80,11 @@ The first bytes differ for every kind of node, so a leaf is never taken for a fo
 - A record is 35,013 bytes at most for SHA-256 and 35,045 bytes at most for SHA3-512.
 - **The root:** `H(record)` (`L` bytes), using the record's `alg`.
 - **The root as binary bytes:** `0x01 (version) + alg (1) + root (L)` — 34 bytes for SHA-256, 66 bytes for SHA3-512.
-- **The root as text:** canonical lowercase Nostr-native Bech32 (BIP-173 / NIP-19, `const = 1`, no 90-character cap) with human-readable prefix `nsci` over the binary root bytes (`0x01 + alg + root`):
+- **The root as text:** canonical lowercase Bech32 (checksum constant `1`, fixed length 66 or 117 characters; same lowercase convention as NIP-19 without BIP-173's 90-character cap) with human-readable prefix `nsci` over the binary root bytes (`0x01 + alg + root`):
   - **SHA-256:** `nsci1qyf...` — 66 characters (`34` payload bytes -> `55` 5-bit data chars + 6-char BCH checksum).
   - **SHA3-512:** `nsci1qy2...` — 117 characters (`66` payload bytes -> `106` 5-bit data chars + 6-char BCH checksum).
-  - Reading is strictly canonical: lowercase only, exact HRP `nsci`, valid Bech32 checksum, zero non-zero trailing 5-to-8 padding bits, version byte `0x01`, supported `alg` (`0x12` or `0x14`), and exact digest length `L`. No other version, prefix, algorithm code, or spelling is accepted.
+  - Reading is strictly canonical: lowercase only, exact HRP `nsci`, valid Bech32 checksum, the trailing 5-to-8 padding bits after the last whole byte (3 for SHA-256, 2 for SHA3-512) are zero, version byte `0x01`, supported `alg` (`0x12` or `0x14`), and exact digest length `L`. No other version, prefix, algorithm code, or spelling is accepted.
+  - The BCH checksum is a transcription aid, not content authentication (always authenticate the expected root independently): every substitution of up to 4 characters is guaranteed to be caught in a 66-character SHA-256 root, and every substitution of up to 3 characters is guaranteed to be caught in a 117-character SHA3-512 root (fixed exact lengths reject any insertion or deletion).
 
 ## Chunking
 
@@ -92,7 +93,7 @@ A tree's record says how its files were chunked, and every file in the tree is h
 - **`fastcdc-v1`** (**standard default**) chunks by content for maximum deduplication across the network. Use this profile by default.
   - The constants: `MIN` is 524,288 (512 KiB), `TARGET` is 2,097,152 (2 MiB) and `MAX` is 8,388,608 (8 MiB). The strict mask is `0xFFFFFE0000000000` (top 23 bits) and the loose mask is `0xFFFFE00000000000` (top 19 bits).
   - Every chunk but a file's last holds more than 524,288 bytes and no more than 8,388,608, and the last holds 1 to 8,388,608. A file of `S` bytes has between `ceil(S / 8388608)` and `(S - 1) / 524289 + 1` chunks, rounded down.
-- **`fastcdc-256k-v1`** (**backup profile for poor or constrained connections**) uses the exact same FastCDC algorithm and gear table scaled down by 8x for transports where downloading 8 MiB chunks risks delay or timeout. Treat this strictly as a backup (just as `sha3-512` is a backup to `sha2-256`): files chunked with `fastcdc-256k-v1` do not share chunk hashes with files chunked with default `fastcdc-v1`.
+- **`fastcdc-256k-v1`** (**backup profile for poor or constrained connections**) uses the exact same FastCDC algorithm and gear table with `MIN` and `TARGET` 8x smaller and `MAX` 4x smaller for transports where downloading 8 MiB chunks risks delay or timeout. Treat this strictly as a backup (just as `sha3-512` is a backup to `sha2-256`): files chunked with `fastcdc-256k-v1` usually cut multi-chunk files differently from `fastcdc-v1`, reducing chunk deduplication (files up to 64 KiB that form a single chunk under both profiles, empty files, and identical tail chunks can still share chunk hashes under the same hash algorithm).
   - The constants: `MIN` is 65,536 (64 KiB), `TARGET` is 262,144 (256 KiB) and `MAX` is 2,097,152 (2 MiB). The strict mask is `0xFFFFF00000000000` (top 20 bits) and the loose mask is `0xFFFF000000000000` (top 16 bits).
   - Every chunk but a file's last holds more than 65,536 bytes and no more than 2,097,152, and the last holds 1 to 2,097,152. A file of `S` bytes has between `ceil(S / 2097152)` and `(S - 1) / 65537 + 1` chunks, rounded down.
 - **Shared FastCDC boundary rule (both `fastcdc-v1` and `fastcdc-256k-v1`):**
@@ -103,8 +104,9 @@ A tree's record says how its files were chunked, and every file in the tree is h
     3. For each `i` from `MIN` up to `limit - 1`: `h` becomes `(h << 1) + G[byte i]`, in 64 bits and with the overflow dropped. If `h` and the mask have no bit in common, the chunk ends after byte `i`. The mask is the strict one while `i` is less than `TARGET`, and the loose one from there on.
     4. If no byte ended the chunk, it is `limit` bytes long.
 - **`fixed-<n>`** chunks every `n` bytes, and is for tests. `n` is written in decimal with no leading zero, from 1 to 8388608. Every chunk but a file's last holds exactly `n` bytes, and the last holds 1 to `n`. Receivers accept `fastcdc-v1` and `fastcdc-256k-v1` by default and refuse `fixed-<n>` unless test fixed chunking is explicitly enabled.
+- **Unknown `chunking` values fail closed:** a reader that does not know a tree's `chunking` value refuses the record, and with it the tree. A future version that adds a new chunking profile (with chunks up to 8 MiB) gives it a new tag value, and 3.0 readers refuse those trees until upgraded. By contrast, unknown `scionic.*` extra-data keys are passed over by readers and may only carry additional non-structural metadata.
 - A file with no bytes has no chunks, under any profile.
-- The lengths do not show that a file was chunked where FastCDC would chunk it. A checker that holds a file's bytes can chunk them again, and refuse a file whose list is not the chunker's. With that on, the same bytes always have the same file hash.
+- The lengths do not show that a file was chunked where FastCDC would chunk it. A checker that holds a file's bytes can chunk them again, and refuse a file whose list is not the chunker's. With that on, under the same hash algorithm and chunking profile, the same bytes always have the same file hash.
 - The steps above are the definition, and a chunker may be faster as long as it cuts at the same bytes. One way: `h` holds no more than the last 64 bytes it took, because every step shifts it one bit and a byte has left it 64 steps later. So several stretches that follow one another can be rolled over side by side, each by its own `h` that starts at 0 and takes the 64 bytes before its stretch first. The Rust library does this with four, and its tests hold the result to the steps above.
 - Where a chunk ends decides where the next one begins, so a file is chunked in order. Hashing the chunks needs no order, and can use every core.
 
@@ -133,7 +135,7 @@ Every carried node must be used, in that order, and none may be left over. The t
 
 ## What a receiver checks
 
-A receiver starts from a root (`nsci1...`) it trusts, which determines the tree's `alg` and `H`. It takes a tree from a peer, from a bundle or out of its own store by the same checks:
+A receiver starts from a root (`nsci1...`) it trusts, which determines the tree's `alg` and `H`. It takes a tree from a peer, from a bundle, or verifies a tree out of its own store (via `verify`) by the same checks:
 
 1. **The record** must hash under `H` to the root, be well formed, declare the same `alg` as the root, and have totals that are possible for that `alg`.
 2. **A list** is taken only when a list that is already checked names its hash, or the record does. A folder's list must have the hash and the size its parent gives it, with its entries in order. A file's list must have the hash and the size its parent gives it, and its chunks' lengths and their number must fit the way the tree was chunked.
@@ -170,7 +172,7 @@ A request is 323 bytes at most (`1 + 1 + 64 + 2 + 255`).
 
 ## Answers
 
-An answer is one frame. For chunks it is one frame a chunk, in the file's order, and as many as the peer gives: it may give fewer than were asked for. A frame starts with one byte that says what it is.
+An answer is one frame. For chunks (`0x37`) it is one frame a chunk, in the file's order, and as many as the peer gives: it may give fewer than were asked for (a responder caps one chunk answer at 256 chunks). A branch answer (`0x32`, `0x35`, `0x36`) may likewise show fewer items than asked, counted from the first item asked for (a responder caps one branch answer at 16,384 items). A frame starts with one byte that says what it is.
 
 | First byte | Then | Is |
 | --- | --- | --- |
@@ -184,7 +186,7 @@ An answer is one frame. For chunks it is one frame a chunk, in the file's order,
 | `0x27` | `why (1)` | a refusal |
 
 - **Which chunks a peer holds** is one bit a chunk, the first chunk in the highest bit of the first byte. Spare bits are zero. It is what the peer says about itself, and nothing proves it.
-- **A refusal** says 1 when the peer does not hold what was asked for, 2 when what was asked for lies outside the list or the file, and 3 when the peer does not support the request kind. Nothing more comes after it in that answer.
+- **A refusal** says 1 when the peer does not hold what was asked for, 2 when what was asked for lies outside the list or the file, and 3 when the peer does not support the request kind. Nothing more comes after it in that answer. An empty folder's branch request (`0x32`) is answered with an empty branch for any valid `start`, not refusal `2`.
 - **Every request has a longest answer,** worked out from what the asker already trusts: a file's list is no longer than the file's size allows, no list is longer than the record leaves room for, a chunk is no longer than the tree's way of chunking allows, and a branch is no longer than the items asked for. A longer frame is refused by its length, before its bytes are read.
 
 ## On a connection
@@ -192,27 +194,27 @@ An answer is one frame. For chunks it is one frame a chunk, in the file's order,
 - A request is sent as `length (4) + request`.
 - An answer is sent as each of its frames as `length (4) + frame`, and then a length of zero.
 - Requests are answered one at a time, in the order they come. An asker may send requests ahead of their answers. The 2,048-byte requests-ahead limit is a sender limit for half-duplex askers (which send a batch before reading, requiring sufficient buffering or one request at a time so two ends never wait for each other) and is not enforced by servers; a full-duplex asker with independent concurrent read progress may use a larger bounded window.
-- A completely received request of 1 to 323 bytes whose first byte is outside `0x30`..`0x39` is answered with refusal `3` (not supported) and keeps the connection open. A request that is empty, longer than 323 bytes, truncated, or malformed for a known request kind (including an unknown `alg`) ends the connection.
+- A completely received request of 1 to 323 bytes whose first byte is outside `0x30`..`0x39` is answered with refusal `3` (not supported) and keeps the connection open. A request that is empty, longer than 323 bytes, truncated, has trailing bytes, carries an unknown `alg`, or violates a known request kind's wire rules ends the connection before any store lookup: `0x32`, `0x35`, and `0x37` require `count > 0` and `start < 2^40`; `0x36` requires `length > 0` and `offset + length <= u64::MAX`; and `0x33` requires a valid entry name (1–255 UTF-8 bytes, no `/`, NUL, `.`, or `..`). Validly decoded requests whose range falls outside the target object return refusal `2` and keep the connection open.
 
 ## A bundle
 
-A bundle carries a whole tree in one deterministic file that supports **both zero-seek streaming verification on arrival and O(log N) random-access seeking without unpacking**:
+A bundle carries a whole tree in one deterministic file that supports **both zero-seek streaming verification on arrival and O(log N) random-access seeking per lookup without unpacking**:
 
 1. **Header (8 bytes):** `SCIONIC` + `0x02`.
-2. **Frames (parent-first, each unique object once):** the record (`0x20`, starting at byte offset `8`), followed by every folder list (`0x22`), file list (`0x21`), and chunk (`0x25`), each after what names it, written as `length (4) + frame`.
+2. **Frames (parent-first, each unique object once):** the record (`0x20`, starting at byte offset `8`), followed by every folder list (`0x22`), file list (`0x21`), and chunk (`0x25`), each written as `length (4) + frame`. Canonical writers traverse **preorder depth-first** from the top in byte-sorted folder entry order: a folder list is followed by what its entries name in order; a file list is followed immediately by any of its chunks not yet emitted, in list order; a shared object is emitted on its first discovery and omitted thereafter. Readers accept any parent-first order.
 3. **End-of-frames sentinel (4 bytes):** `0x00000000` (`length = 0`).
 4. **Index entry count (8 bytes):** `entry_count (8)`, equal to `1 + unique_folders + unique_files + unique_chunks`.
 5. **Sorted fixed-width index (`entry_count` entries, sorted strictly ascending by `(kind_byte, digest)`):**
    - `kind_byte (1)`: `0x20` (record), `0x21` (file list), `0x22` (folder list), or `0x25` (chunk)
    - `digest (L)`: `32` bytes for SHA-256, `64` bytes for SHA3-512
    - `frame_offset (8)`: byte offset from byte `0` of the bundle to that frame's 4-byte length prefix
-   - `frame_len (4)`: frame body length in bytes (excluding the 4-byte length prefix)
+   - `frame_len (4)`: frame body length in bytes (excluding the 4-byte length prefix, inclusive of the 1-byte frame kind tag)
    - Entry width is `45` bytes for SHA-256 and `77` bytes for SHA3-512. Entry `0` is always the single record at offset `8`.
-6. **Trailer (28 bytes at exact EOF):** `alg (1) + reserved (3, must be 0x000000) + entry_count (8) + index_offset (8) + SCIONIDX (8)`. `index_offset` is the exact byte offset where the first index entry starts (12 bytes after the end-of-frames sentinel).
+6. **Trailer (28 bytes at exact EOF):** `alg (1) + reserved (3, must be 0x000000) + entry_count (8) + index_offset (8) + SCIONIDX (8)`. `index_offset` is the exact byte offset where the first index entry starts (12 bytes after the **start** of the end-of-frames sentinel, i.e. 8 bytes after its end).
 
-A streaming importer verifies every frame parent-first as it arrives without seeking, stops on the `0x00000000` sentinel, verifies tree completeness and totals, then validates the sorted index and 28-byte trailer in O(1) memory and refuses any trailing bytes. A random-access reader (`BundleStore`) reads the 28-byte trailer in O(1) seeks, verifies the header, sentinel, and root record, and binary-searches the sorted index on disk in O(log N) seeks without loading the index into memory or unpacking the bundle.
+A streaming importer verifies every frame parent-first as it arrives without seeking, stops on the `0x00000000` sentinel, verifies tree completeness and totals, then validates the sorted index and 28-byte trailer in O(1) extra memory — verifying count, strict sort order, bounds, exact match between every index entry's `(kind, digest, frame_offset, frame_len)` and the first occurrence of every unique streamed frame (including entry `0`'s exact record length), and exact EOF with no trailing bytes. A random-access reader (`BundleStore`) reads the 28-byte trailer in O(1) seeks, verifies the header, sentinel, and root record, and binary-searches the sorted index on disk in O(log N) seeks per lookup without loading the index into memory or unpacking the bundle; it verifies what it reads and does not scan unnamed frames or frame order (run `verify` through `BundleStore`, or streaming `import`, to check the whole tree).
 
-A frame that nothing in the tree names is an error, and so is a stream that ends before its index and trailer. Importing into a store skips objects the store already holds (including repeated frames), so validating standalone bundle completeness requires importing into an empty store (and checking for duplicates separately if enforcing strict once-only streams).
+A frame that nothing in the tree names is an error, and so is a stream that ends before its index and trailer. Importing into a pre-populated store skips writing objects the store already holds (and skips repeated frames after their first occurrence) while still verifying the complete bundle and its index; a refused import may leave valid objects verified before the failure in the store.
 
 ## Limits
 

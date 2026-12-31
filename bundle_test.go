@@ -269,3 +269,93 @@ func TestIndexedBundleStoreServesRandomAccessAndRejectsCorruption(t *testing.T) 
 		}
 	}
 }
+
+func TestStreamingImportRejectsLyingBundleIndexOnEmptyAndPrePopulatedStores(t *testing.T) {
+	for _, alg := range bothAlgs {
+		source := NewMemoryStore()
+		builder := must[*Builder](t)(NewBuilderWithHash(source, FastCDC256kV1, alg))
+		a := must[Target](t)(builder.FileFromBytes([]byte("alpha")))
+		b := must[Target](t)(builder.FileFromBytes([]byte("bravo")))
+		top := must[Target](t)(builder.Folder([]Entry{
+			plainEntry(t, "a.txt", a),
+			plainEntry(t, "b.txt", b),
+		}))
+		root := must[Root](t)(builder.Finish(top, ExtraData{}))
+
+		var buf bytes.Buffer
+		if err := Export(source, root, &buf); err != nil {
+			t.Fatal(err)
+		}
+		raw := buf.Bytes()
+
+		// Valid bundle imports cleanly into both empty and pre-populated stores.
+		dest := NewMemoryStore()
+		if _, err := Import(dest, root, bytes.NewReader(raw)); err != nil {
+			t.Fatalf("%s empty import: %v", alg, err)
+		}
+		if _, err := Import(dest, root, bytes.NewReader(raw)); err != nil {
+			t.Fatalf("%s pre-populated import: %v", alg, err)
+		}
+
+		dlen := alg.DigestLen()
+		entryWidth := bundleEntryBytes(alg)
+		trailerStart := len(raw) - BundleTrailerBytes
+		entryCount := int(binary.BigEndian.Uint64(raw[trailerStart+4 : trailerStart+12]))
+		indexOffset := int(binary.BigEndian.Uint64(raw[trailerStart+12 : trailerStart+20]))
+		if entryCount < 5 {
+			t.Fatalf("%s expected at least 5 index entries, got %d", alg, entryCount)
+		}
+
+		// 1. Entry 0 claims one extra byte of record length (within framesEnd).
+		badRecLen := slices.Clone(raw)
+		lenPos := indexOffset + 1 + dlen + 8
+		origLen := binary.BigEndian.Uint32(badRecLen[lenPos : lenPos+4])
+		binary.BigEndian.PutUint32(badRecLen[lenPos:lenPos+4], origLen+1)
+		if _, err := Import(NewMemoryStore(), root, bytes.NewReader(badRecLen)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s bad record length (empty store) = %v, want ErrInvalidData", alg, err)
+		}
+		if _, err := Import(dest, root, bytes.NewReader(badRecLen)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s bad record length (pre-populated store) = %v, want ErrInvalidData", alg, err)
+		}
+
+		// 2. Last two chunk rows swap offsets (stays strictly sorted by key).
+		swapped := slices.Clone(raw)
+		r1 := indexOffset + (entryCount-2)*entryWidth + 1 + dlen
+		r2 := indexOffset + (entryCount-1)*entryWidth + 1 + dlen
+		meta1 := slices.Clone(swapped[r1 : r1+12])
+		meta2 := slices.Clone(swapped[r2 : r2+12])
+		copy(swapped[r1:r1+12], meta2)
+		copy(swapped[r2:r2+12], meta1)
+		if _, err := Import(NewMemoryStore(), root, bytes.NewReader(swapped)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s swapped offsets (empty store) = %v, want ErrInvalidData", alg, err)
+		}
+		if _, err := Import(dest, root, bytes.NewReader(swapped)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s swapped offsets (pre-populated store) = %v, want ErrInvalidData", alg, err)
+		}
+
+		// 3. Last index row lies about its digest (replacing with 0xff..ff, still sorted).
+		badDigest := slices.Clone(raw)
+		dPos := indexOffset + (entryCount-1)*entryWidth + 1
+		for i := dPos; i < dPos+dlen; i++ {
+			badDigest[i] = 0xff
+		}
+		if _, err := Import(NewMemoryStore(), root, bytes.NewReader(badDigest)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s forged digest (empty store) = %v, want ErrInvalidData", alg, err)
+		}
+		if _, err := Import(dest, root, bytes.NewReader(badDigest)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s forged digest (pre-populated store) = %v, want ErrInvalidData", alg, err)
+		}
+
+		// 4. Last index row shifts offset by -1 (still within framesEnd).
+		badOffset := slices.Clone(raw)
+		oPos := indexOffset + (entryCount-1)*entryWidth + 1 + dlen
+		origOff := binary.BigEndian.Uint64(badOffset[oPos : oPos+8])
+		binary.BigEndian.PutUint64(badOffset[oPos:oPos+8], origOff-1)
+		if _, err := Import(NewMemoryStore(), root, bytes.NewReader(badOffset)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s shifted offset-1 (empty store) = %v, want ErrInvalidData", alg, err)
+		}
+		if _, err := Import(dest, root, bytes.NewReader(badOffset)); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s shifted offset-1 (pre-populated store) = %v, want ErrInvalidData", alg, err)
+		}
+	}
+}

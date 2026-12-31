@@ -96,6 +96,10 @@ func ReadFile(store Store, file Target, out io.Writer) error {
 
 // ReadFileBytes gives a file's bytes, in memory. Room for them is taken
 // only once every chunk of the file is found.
+//
+// Only call this on a file whose size you already trust or have bounded. For
+// untrusted files, use [ReadFileBytesWithin] so a large claimed file size is
+// rejected before allocating.
 func ReadFileBytes(store Store, file Target) ([]byte, error) {
 	return ReadFileBytesWithin(store, file, math.MaxUint64)
 }
