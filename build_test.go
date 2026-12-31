@@ -73,7 +73,8 @@ func TestAFolderIsBuiltTheSameOnOneCoreAndOnMany(t *testing.T) {
 			} else if root != first {
 				t.Fatalf("%v with %d workers: the root is %v, and not %v", chunking, workers, root, first)
 			}
-			summary, err := VerifyWith(store, root, VerifyOptions{Rechunk: true})
+			_, isFixed := chunking.Fixed()
+			summary, err := VerifyWith(store, root, VerifyOptions{Rechunk: true, AllowFixedChunking: isFixed})
 			if err != nil {
 				t.Fatalf("%v with %d workers: %v", chunking, workers, err)
 			}
@@ -118,5 +119,28 @@ func TestALinkIsRefusedOrLeftOut(t *testing.T) {
 	}
 	if got != want {
 		t.Fatal("a tree with a link left out is not the tree without the link")
+	}
+}
+
+func TestBuildRefusesUnknownLinksAndInvalidChunking(t *testing.T) {
+	// B-03: unknown Links values must return ErrInvalidData, never silently skip.
+	top := writeTree(t, map[string][]byte{"real.txt": []byte("real")})
+	for _, bad := range []Links{Links(2), Links(99), Links(255)} {
+		if _, err := Build(NewMemoryStore(), top, BuildOptions{Links: bad}); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("Build with Links(%d) = %v, want ErrInvalidData", bad, err)
+		}
+	}
+	if err := os.Symlink("real.txt", filepath.Join(top, "link.txt")); err == nil {
+		if _, err := Build(NewMemoryStore(), top, BuildOptions{Links: Links(2)}); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("Build with symlink and Links(2) = %v, want ErrInvalidData", err)
+		}
+	}
+	// Invalid fixed chunking is rejected by NewBuilderWithHash and Build.
+	badChunking := Chunking{fixed: MaxChunkBytes + 1}
+	if _, err := NewBuilderWithHash(NewMemoryStore(), badChunking, HashAlgSHA256); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("NewBuilderWithHash with invalid chunking = %v, want ErrInvalidData", err)
+	}
+	if _, err := Build(NewMemoryStore(), top, BuildOptions{Chunking: badChunking}); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Build with invalid chunking = %v, want ErrInvalidData", err)
 	}
 }

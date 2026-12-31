@@ -16,8 +16,8 @@ func swapIn(store *MemoryStore, kind Stored, hash Hash, content []byte) {
 
 func TestAWholeTreeChecksAndAMissingPartIsNamed(t *testing.T) {
 	store, root := sampleTree(t)
-	must[*Summary](t)(Verify(store, root))
-	must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Rechunk: true}))
+	must[*Summary](t)(verifyFixed(store, root))
+	must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Rechunk: true, AllowFixedChunking: true}))
 	model := targetAt(t, store, root, "weights/model.bin")
 	weights := targetAt(t, store, root, "weights")
 	chunk := fileListOf(t, store, model).Items()[5]
@@ -33,7 +33,11 @@ func TestAWholeTreeChecksAndAMissingPartIsNamed(t *testing.T) {
 	} {
 		kept := keptIn(t, store, part.kind, part.hash)
 		store.Remove(part.kind, part.hash)
-		for _, options := range []VerifyOptions{{}, {Rechunk: true}, {Workers: 1}} {
+		for _, options := range []VerifyOptions{
+			{AllowFixedChunking: true},
+			{Rechunk: true, AllowFixedChunking: true},
+			{Workers: 1, AllowFixedChunking: true},
+		} {
 			_, err := VerifyWith(store, root, options)
 			var told *Error
 			if !errors.Is(err, ErrMissing) || !errors.As(err, &told) || told.What != part.what || told.Hash != part.hash {
@@ -41,7 +45,7 @@ func TestAWholeTreeChecksAndAMissingPartIsNamed(t *testing.T) {
 			}
 		}
 		store.Put(part.kind, part.hash, kept)
-		must[*Summary](t)(Verify(store, root))
+		must[*Summary](t)(verifyFixed(store, root))
 	}
 }
 
@@ -69,12 +73,12 @@ func TestBytesThatChangedInTheStoreAreFound(t *testing.T) {
 	} {
 		honest := keptIn(t, store, change.kind, change.hash)
 		swapIn(store, change.kind, change.hash, change.forged)
-		_, err := Verify(store, root)
+		_, err := verifyFixed(store, root)
 		if !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSizeMismatch) && !errors.Is(err, ErrInvalidData) {
 			t.Fatalf("%s: %v", change.what, err)
 		}
 		swapIn(store, change.kind, change.hash, honest)
-		must[*Summary](t)(Verify(store, root))
+		must[*Summary](t)(verifyFixed(store, root))
 	}
 }
 
@@ -99,7 +103,7 @@ func TestARecordWithWrongTotalsIsRefused(t *testing.T) {
 			t.Fatal("a record with other totals has the same root")
 		}
 		store.Put(StoredRecord, forgedRoot.Hash(), forged.Encode())
-		_, err := Verify(store, forgedRoot)
+		_, err := verifyFixed(store, forgedRoot)
 		var told *Error
 		if !errors.Is(err, ErrTotalsMismatch) || !errors.As(err, &told) || told.What != wrong.field {
 			t.Fatalf("%+v passed: %v", wrong.totals, err)
@@ -132,7 +136,7 @@ func TestAnEntryCannotGiveWhatIsUnderItAnotherSize(t *testing.T) {
 	builder = NewBuilder(store, smallChunks(t))
 	top := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "d", folder), plainEntry(t, "f", file)}))
 	root := must[Root](t)(builder.Finish(top, ExtraData{}))
-	if size := must[*Summary](t)(Verify(store, root)).Record.Top().Size; size != 140 {
+	if size := must[*Summary](t)(verifyFixed(store, root)).Record.Top().Size; size != 140 {
 		t.Fatalf("the tree holds %d bytes", size)
 	}
 }
@@ -184,29 +188,52 @@ func TestEveryFileIsHeldToTheWayItsTreeWasChunked(t *testing.T) {
 	single := fileByHand(t, store, short)
 	for _, chunking := range []Chunking{smallChunks(t), FastCDCV1} {
 		root := must[Root](t)(NewBuilder(store, chunking).Finish(single, ExtraData{}))
-		must[*Summary](t)(Verify(store, root))
+		_, isFixed := chunking.Fixed()
+		must[*Summary](t)(VerifyWith(store, root, VerifyOptions{AllowFixedChunking: isFixed}))
 	}
 }
 
 func TestChunkingAgainFindsAFileThatWasChunkedAnotherWay(t *testing.T) {
-	data := corpusBytes("scionic-fastcdc-v1:corpus:random_3mib", 3<<20)
-	store := NewMemoryStore()
-	builder := NewBuilder(store, FastCDCV1)
-	honest := must[Target](t)(builder.FileFromBytes(data))
-	root := must[Root](t)(builder.Finish(honest, ExtraData{}))
-	must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Rechunk: true}))
-	// The same bytes, cut in the middle. Each half is long enough to pass
-	// for a chunk that the chunker made, so its lengths alone give nothing
-	// away. It is another file: the same bytes under another hash.
-	forged := fileByHand(t, store, data[:3<<19], data[3<<19:])
-	if forged.Size != honest.Size || forged.Hash == honest.Hash {
-		t.Fatal("the forgery is not the same bytes under another hash")
-	}
-	forgedRoot := must[Root](t)(NewBuilder(store, FastCDCV1).Finish(forged, ExtraData{}))
-	must[*Summary](t)(Verify(store, forgedRoot))
-	for _, workers := range []int{0, 1} {
-		if _, err := VerifyWith(store, forgedRoot, VerifyOptions{Rechunk: true, Workers: workers}); !errors.Is(err, ErrInvalidData) {
+	for _, cfg := range []struct {
+		chunking Chunking
+		seed     string
+		length   int
+	}{
+		{FastCDCV1, "scionic-fastcdc-v1:corpus:random_3mib", 3 << 20},
+		{FastCDC256kV1, "scionic-fastcdc-256k-v1:corpus:random_2mib", 2 << 20},
+	} {
+		data := corpusBytes(cfg.seed, cfg.length)
+		store := NewMemoryStore()
+		builder := NewBuilder(store, cfg.chunking)
+		honest := must[Target](t)(builder.FileFromBytes(data))
+		root := must[Root](t)(builder.Finish(honest, ExtraData{}))
+		must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Rechunk: true}))
+		// Default Fetch, Import, and OpenRemote accept both content-defined profiles
+		// without AllowFixedChunking.
+		fetched := NewMemoryStore()
+		must[*Summary](t)(Fetch(fetched, root, NewResponder(store)))
+		var bundle bytes.Buffer
+		if err := Export(store, root, &bundle); err != nil {
 			t.Fatal(err)
+		}
+		imported := NewMemoryStore()
+		must[*Summary](t)(Import(imported, root, bytes.NewReader(bundle.Bytes())))
+		must[*Remote](t)(OpenRemote(NewResponder(store), root))
+
+		// The same bytes, cut in the middle. Each half is long enough to pass
+		// for a chunk that the chunker made, so its lengths alone give nothing
+		// away. It is another file: the same bytes under another hash.
+		mid := len(data) / 2
+		forged := fileByHand(t, store, data[:mid], data[mid:])
+		if forged.Size != honest.Size || forged.Hash == honest.Hash {
+			t.Fatalf("%s: the forgery is not the same bytes under another hash", cfg.chunking)
+		}
+		forgedRoot := must[Root](t)(NewBuilder(store, cfg.chunking).Finish(forged, ExtraData{}))
+		must[*Summary](t)(Verify(store, forgedRoot))
+		for _, workers := range []int{0, 1} {
+			if _, err := VerifyWith(store, forgedRoot, VerifyOptions{Rechunk: true, Workers: workers}); !errors.Is(err, ErrInvalidData) {
+				t.Fatalf("%s workers=%d: %v", cfg.chunking, workers, err)
+			}
 		}
 	}
 }
@@ -262,9 +289,66 @@ func TestATreeIsCheckedByItsRootAndByNothingElse(t *testing.T) {
 	builder := NewBuilder(store, smallChunks(t))
 	top := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "one", weights), plainEntry(t, "two", weights)}))
 	twice := must[Root](t)(builder.Finish(top, ExtraData{}))
-	summary := must[*Summary](t)(Verify(store, twice))
+	summary := must[*Summary](t)(verifyFixed(store, twice))
 	// The top, weights and shards.
 	if summary.Folders != 3 || summary.Record.Top().Size != 2*weights.Size || folderListOf(t, store, top).Count() != 2 {
 		t.Fatalf("%+v", summary)
+	}
+}
+
+func TestFixedChunkingIsRefusedByDefaultAndAcceptedWhenEnabled(t *testing.T) {
+	// D1: fixed-<n> chunking is refused by default on every intake/verify/remote
+	// entry point and accepted only when AllowFixedChunking is set.
+	source, root := sampleTree(t)
+	recordBytes := keptIn(t, source, StoredRecord, root.Hash())
+	var bundle bytes.Buffer
+	if err := Export(source, root, &bundle); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default Verify, NewIntake (both cached and arriving), Fetch, Import, and
+	// OpenRemote refuse fixed-<n> and never keep the refused record.
+	if _, err := Verify(source, root); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Verify on fixed tree = %v, want ErrInvalidData", err)
+	}
+	if _, err := NewIntake(source, root); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("NewIntake on cached fixed tree = %v, want ErrInvalidData", err)
+	}
+	dest := NewMemoryStore()
+	intake := must[*Intake](t)(NewIntake(dest, root))
+	if _, err := intake.Accept(recordBytes); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Intake.Accept on fixed record = %v, want ErrInvalidData", err)
+	}
+	if len(contentsOf(dest)) != 0 {
+		t.Fatal("refused fixed-<n> record was kept in store")
+	}
+	if _, err := Fetch(dest, root, newTestPeer(source)); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Fetch on fixed tree = %v, want ErrInvalidData", err)
+	}
+	if len(contentsOf(dest)) != 0 {
+		t.Fatal("Fetch kept refused fixed-<n> record")
+	}
+	if _, err := Import(dest, root, bytes.NewReader(bundle.Bytes())); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Import on fixed tree = %v, want ErrInvalidData", err)
+	}
+	if len(contentsOf(dest)) != 0 {
+		t.Fatal("Import kept refused fixed-<n> record")
+	}
+	if _, err := OpenRemote(newTestPeer(source), root); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("OpenRemote on fixed tree = %v, want ErrInvalidData", err)
+	}
+
+	// Opting in accepts the tree across every entry point.
+	allow := IntakeOptions{AllowFixedChunking: true}
+	remote := must[*Remote](t)(OpenRemoteWith(newTestPeer(source), root, allow))
+	if remote.Record().Chunking() != smallChunks(t) {
+		t.Fatalf("remote chunking = %v", remote.Record().Chunking())
+	}
+	must[*Summary](t)(FetchWith(dest, root, newTestPeer(source), allow))
+	must[*Summary](t)(VerifyWith(dest, root, VerifyOptions{AllowFixedChunking: true}))
+	imported := NewMemoryStore()
+	must[*Summary](t)(ImportWith(imported, root, bytes.NewReader(bundle.Bytes()), allow))
+	if !sameStores(imported, source) || !sameStores(dest, source) {
+		t.Fatal("opted-in fixed tree did not reproduce source store")
 	}
 }

@@ -1,5 +1,10 @@
 package scionic
 
+import (
+	"crypto/rand"
+	"encoding/binary"
+)
+
 // place is where something stands in an order of two numbers: the first
 // decides, and the second decides between equals.
 type place struct {
@@ -67,11 +72,21 @@ func (o *ordered[V]) find(at place, prior *[orderedLevels]**orderedNode[V]) *ord
 	return *o.link(node, 0)
 }
 
+func randomOrderedSeed() uint64 {
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	seed := binary.LittleEndian.Uint64(buf[:])
+	if seed == 0 {
+		seed = 0x9E3779B97F4A7C15
+	}
+	return seed
+}
+
 // height is how many levels a new node is on: one, and one more with one
 // chance in four, again and again.
 func (o *ordered[V]) height() int {
 	if o.random == 0 {
-		o.random = 0x9E3779B97F4A7C15
+		o.random = randomOrderedSeed()
 	}
 	o.random ^= o.random << 13
 	o.random ^= o.random >> 7

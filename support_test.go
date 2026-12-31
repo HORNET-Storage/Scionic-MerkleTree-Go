@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,6 +78,34 @@ func smallChunks(t *testing.T) Chunking {
 		t.Fatal(err)
 	}
 	return chunking
+}
+
+func fixedIntakeOptions() IntakeOptions {
+	return IntakeOptions{AllowFixedChunking: true}
+}
+
+func fixedVerifyOptions() VerifyOptions {
+	return VerifyOptions{AllowFixedChunking: true}
+}
+
+func verifyFixed(store Store, root Root) (*Summary, error) {
+	return VerifyWith(store, root, fixedVerifyOptions())
+}
+
+func intakeFixed(store Store, root Root) (*Intake, error) {
+	return NewIntakeWith(store, root, fixedIntakeOptions())
+}
+
+func fetchFixed(store Store, root Root, peer Peer) (*Summary, error) {
+	return FetchWith(store, root, peer, fixedIntakeOptions())
+}
+
+func importFixed(store Store, root Root, from io.Reader) (*Summary, error) {
+	return ImportWith(store, root, from, fixedIntakeOptions())
+}
+
+func openRemoteFixed(peer Peer, root Root) (*Remote, error) {
+	return OpenRemoteWith(peer, root, fixedIntakeOptions())
 }
 
 func chunksEqual(left, right [][]byte) bool {

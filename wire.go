@@ -74,9 +74,29 @@ const (
 	AskHave RequestKind = 0x39
 )
 
+// isKnownRequestTag reports whether tag is a known request kind in 3.0.
+func isKnownRequestTag(tag byte) bool {
+	return tag >= byte(AskRecord) && tag <= byte(AskHave)
+}
+
 // BundleMagic is what starts a bundle: a tree written out as one stream of
-// frames.
+// frames followed by a sorted lookup index and trailer.
 const BundleMagic = "SCIONIC\x02"
+
+// BundleIndexMagic is the 8-byte trailer magic at the end of every SCIONIC\x02
+// bundle.
+const BundleIndexMagic = "SCIONIDX"
+
+// BundleTrailerBytes is the fixed size in bytes of the bundle footer trailer
+// at EOF: alg (1) + reserved (3 zeros) + entry_count (8 BE) +
+// index_offset (8 BE) + "SCIONIDX" (8).
+const BundleTrailerBytes = 28
+
+// bundleEntryBytes is the fixed byte width of one sorted bundle index entry:
+// kind_byte (1) + digest (L) + frame_offset (8) + frame_len (4).
+func bundleEntryBytes(alg HashAlg) int {
+	return 1 + alg.DigestLen() + 12
+}
 
 // MaxRequestBytes is the most bytes a request may take. The longest one asks
 // for a name in a folder: its first byte, the hash algorithm byte, the longest
@@ -235,6 +255,9 @@ const (
 	// RefusalOutOfRange: what was asked for lies outside the list or the
 	// file.
 	RefusalOutOfRange Refusal = 2
+	// RefusalNotSupported: the peer does not support the kind of request
+	// that was sent.
+	RefusalNotSupported Refusal = 3
 )
 
 func (r Refusal) String() string {
@@ -243,6 +266,8 @@ func (r Refusal) String() string {
 		return "not held"
 	case RefusalOutOfRange:
 		return "out of range"
+	case RefusalNotSupported:
+		return "not supported"
 	}
 	return "a refusal of an unknown kind"
 }
@@ -375,8 +400,11 @@ func DecodeFrame(bytes []byte) (Frame, error) {
 		}
 		return Frame{Kind: kind, Have: held}, nil
 	case FrameRefused:
-		if len(body) == 1 && (Refusal(body[0]) == RefusalNotHeld || Refusal(body[0]) == RefusalOutOfRange) {
-			return Frame{Kind: kind, Refusal: Refusal(body[0])}, nil
+		if len(body) == 1 {
+			switch Refusal(body[0]) {
+			case RefusalNotHeld, RefusalOutOfRange, RefusalNotSupported:
+				return Frame{Kind: kind, Refusal: Refusal(body[0])}, nil
+			}
 		}
 		return Frame{}, invalid("a refusal of an unknown kind")
 	}

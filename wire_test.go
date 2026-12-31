@@ -30,8 +30,9 @@ func everyRequest(alg HashAlg) []Request {
 }
 
 func TestEveryRequestReadsBackAndIsReadInOneWayOnly(t *testing.T) {
-	if BundleMagic != "SCIONIC\x02" {
-		t.Fatalf("BundleMagic is %q", BundleMagic)
+	if BundleMagic != "SCIONIC\x02" || BundleIndexMagic != "SCIONIDX" || BundleTrailerBytes != 28 ||
+		bundleEntryBytes(HashAlgSHA256) != 45 || bundleEntryBytes(HashAlgSHA3_512) != 77 {
+		t.Fatalf("bundle constants wrong: %q %q %d", BundleMagic, BundleIndexMagic, BundleTrailerBytes)
 	}
 	for _, alg := range bothAlgs {
 		var tags []byte
@@ -198,10 +199,13 @@ func TestFramesAreToldApartByTheirFirstByte(t *testing.T) {
 	if frame := must[Frame](t)(DecodeFrame(FolderListFrame(nil))); frame.Kind != FrameFolderList || len(frame.Bytes) != 0 {
 		t.Fatalf("a folder's list: %+v", frame)
 	}
-	for _, why := range []Refusal{RefusalNotHeld, RefusalOutOfRange} {
+	for _, why := range []Refusal{RefusalNotHeld, RefusalOutOfRange, RefusalNotSupported} {
 		if frame := must[Frame](t)(DecodeFrame(RefusedFrame(why))); frame.Kind != FrameRefused || frame.Refusal != why {
 			t.Fatalf("a refusal: %+v", frame)
 		}
+	}
+	if RefusalNotSupported.String() != "not supported" {
+		t.Fatalf("RefusalNotSupported.String() = %q", RefusalNotSupported.String())
 	}
 	held := must[*HaveMap](t)(NewHaveMap(3))
 	takes(t, "a chunk", held.Set(1))
@@ -228,7 +232,7 @@ func TestFramesAreToldApartByTheirFirstByte(t *testing.T) {
 	if !bytes.Equal(first, []byte{0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27}) {
 		t.Fatalf("the frames start with % x", first)
 	}
-	for _, bad := range [][]byte{{}, {0x25}, {0x27}, {0x27, 0}, {0x27, 3}, {0x27, 1, 1}, {0x28}, {0x1f}, {0x23}, {0x24}, {0x26}, {0x30}, {0xff}} {
+	for _, bad := range [][]byte{{}, {0x25}, {0x27}, {0x27, 0}, {0x27, 4}, {0x27, 1, 1}, {0x28}, {0x1f}, {0x23}, {0x24}, {0x26}, {0x30}, {0xff}} {
 		_, err := DecodeFrame(bad)
 		refuses(t, fmt.Sprintf("the frame % x", bad), err)
 	}

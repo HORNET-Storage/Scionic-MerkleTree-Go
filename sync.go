@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -32,6 +34,8 @@ const (
 	// requestsPerRound is the most requests Fetch sends before it looks at
 	// what is still wanted.
 	requestsPerRound = 64
+	// fileChunksPerRequest is the most chunks one FetchFile request asks for.
+	fileChunksPerRequest = 64
 	// maxBranchItems is the most items of a list that one answer shows.
 	maxBranchItems = 16_384
 	// maxChunksPerAnswer is the most chunks that one answer sends.
@@ -40,11 +44,10 @@ const (
 	// shows: its first byte, the hash algorithm byte, the list's count, the
 	// branch's start, how many items it shows, and how many nodes it carries.
 	branchFixedBytes = 24
-	// recentItems is how many items of lists a responder keeps between
+	// recentBytes is the approximate decoded bytes a responder keeps between
 	// requests, for each of the three kinds it keeps, unless it is told
-	// otherwise. This many items of files' lists stand for about half a
-	// terabyte of files.
-	recentItems = 1 << 18
+	// otherwise: 64 MiB.
+	recentBytes = 64 << 20
 	// recentLists is the most lists of one kind that a responder keeps,
 	// however short.
 	recentLists = 64
@@ -101,11 +104,16 @@ func fileBranchLimit(alg HashAlg, items uint64) int {
 // All of them but the first and the last lie in the stretch whole, and no
 // chunk but a file's last is shorter than the tree's way of chunking allows.
 func mostChunksIn(chunking Chunking, length uint64) uint64 {
-	shortest := uint64(FastCDCMinSize + 1)
-	if size, fixed := chunking.Fixed(); fixed {
-		shortest = uint64(size)
+	var shortest uint64
+	switch chunking.kind {
+	case chunkingFastCDC256kV1:
+		shortest = uint64(FastCDC256kMinSize + 1)
+	case chunkingFixed:
+		shortest = uint64(chunking.fixed)
+	default:
+		shortest = uint64(FastCDCMinSize + 1)
 	}
-	return length/shortest + 2
+	return min(addSaturating(length/shortest, 2), MaxListItems)
 }
 
 // Peer is something that answers requests: a connection to another machine,
@@ -159,13 +167,13 @@ func askAll(peer Peer, requests []Asked, onFrame func(place int, frame []byte) e
 type recentList[T any] struct {
 	hash  Hash
 	value *T
-	items uint64
+	bytes uint64
 }
 
 // recent keeps the lists that were used last. Reading a list from the store
 // and hashing it takes a pass over the whole of it, so a list that was
 // asked about is kept for the next request. Lists are weighed by their
-// items, and the ones used longest ago go first.
+// estimated decoded byte size, and the ones used longest ago go first.
 type recent[T any] struct {
 	lock sync.Mutex
 	kept []recentList[T]
@@ -184,9 +192,10 @@ func (r *recent[T]) get(hash Hash) *T {
 	return nil
 }
 
-// keep keeps value, and lets go of older ones while there are more than
-// most items or too many lists. The newest one always stays.
-func (r *recent[T]) keep(hash Hash, value *T, items, most uint64) {
+// keep keeps value, and lets go of older ones while the estimated decoded
+// size exceeds most bytes or too many lists are kept. The newest one always
+// stays.
+func (r *recent[T]) keep(hash Hash, value *T, bytes, most uint64) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 	for at := range r.kept {
@@ -195,13 +204,17 @@ func (r *recent[T]) keep(hash Hash, value *T, items, most uint64) {
 			break
 		}
 	}
-	r.kept = append(r.kept, recentList[T]{hash: hash, value: value, items: max(items, 1)})
+	r.kept = append(r.kept, recentList[T]{hash: hash, value: value, bytes: max(bytes, 1)})
 	var total uint64
 	for at := range r.kept {
-		total += r.kept[at].items
+		total = addSaturating(total, r.kept[at].bytes)
 	}
 	for len(r.kept) > 1 && (total > most || len(r.kept) > recentLists) {
-		total -= r.kept[0].items
+		if total > r.kept[0].bytes {
+			total -= r.kept[0].bytes
+		} else {
+			total = 0
+		}
 		r.kept[0] = recentList[T]{}
 		r.kept = r.kept[1:]
 	}
@@ -230,18 +243,17 @@ type Responder struct {
 
 // NewResponder makes a responder that answers from store.
 func NewResponder(store Store) *Responder {
-	return &Responder{store: store, recent: recentItems, have: true}
+	return &Responder{store: store, recent: recentBytes, have: true}
 }
 
-// Recent sets how many items of lists are kept between requests, for each
-// of the three kinds: files' lists, files' trees and folders' trees. A list
-// that is not kept is read from the store and hashed again when it is next
-// asked about, which takes a pass over the whole of it. An item kept costs
-// some tens of bytes for a file and some hundreds for a folder. The list
-// that was used last is kept whatever its length. It is set before the
-// responder is used, and gives the responder back.
-func (r *Responder) Recent(items uint64) *Responder {
-	r.recent = items
+// Recent sets the approximate decoded bytes of lists kept between requests,
+// for each of the three kinds: files' lists, files' trees and folders' trees.
+// A list that is not kept is read from the store and hashed again when it is
+// next asked about, which takes a pass over the whole of it. The list that was
+// used last is kept whatever its size. Defaults to 64 MiB. It is set before
+// the responder is used, and gives the responder back.
+func (r *Responder) Recent(bytes uint64) *Responder {
+	r.recent = bytes
 	return r
 }
 
@@ -270,7 +282,7 @@ func (r *Responder) fileList(file Hash) (*FileList, error) {
 	if err != nil || list.Hash() != file {
 		return nil, corrupt("a stored file's list", file)
 	}
-	r.lists.keep(file, list, list.Count(), r.recent)
+	r.lists.keep(file, list, list.estimatedBytes(), r.recent)
 	return list, nil
 }
 
@@ -299,7 +311,7 @@ func (r *Responder) openFile(file Hash) (*OpenFile, error) {
 		}
 		open = decoded
 	}
-	r.files.keep(file, open, open.List().Count(), r.recent)
+	r.files.keep(file, open, open.estimatedBytes(), r.recent)
 	return open, nil
 }
 
@@ -315,7 +327,7 @@ func (r *Responder) openFolder(folder Hash) (*OpenFolder, error) {
 	if err != nil || open.List().Hash() != folder {
 		return nil, corrupt("a stored folder's list", folder)
 	}
-	r.folders.keep(folder, open, open.List().Count(), r.recent)
+	r.folders.keep(folder, open, open.estimatedBytes(), r.recent)
 	return open, nil
 }
 
@@ -339,10 +351,20 @@ func refill(frame *[]byte, chunk []byte) {
 }
 
 // Answer answers one request. Each frame of the answer is handed to
-// onFrame, and is lent for the call only. A request that is malformed is
-// an error. A request for something the store does not hold is answered
-// with a refusal.
+// onFrame, and is lent for the call only. An unknown request tag within
+// MaxRequestBytes is answered with RefusalNotSupported. A request that is
+// empty, too long, or a malformed known request is an error. A request for
+// something the store does not hold is answered with a refusal.
 func (r *Responder) Answer(request []byte, onFrame func(frame []byte) error) error {
+	if len(request) == 0 {
+		return invalid("a request is empty")
+	}
+	if len(request) > MaxRequestBytes {
+		return limitExceeded("a request", MaxRequestBytes, uint64(len(request)))
+	}
+	if !isKnownRequestTag(request[0]) {
+		return onFrame(RefusedFrame(RefusalNotSupported))
+	}
 	asked, err := DecodeRequest(request)
 	if err != nil {
 		return err
@@ -468,17 +490,23 @@ func (r *Responder) Answer(request []byte, onFrame func(frame []byte) error) err
 		items := list.Items()[asked.Start:]
 		items = items[:min(uint64(len(items)), uint64(asked.Count), maxChunksPerAnswer)]
 		// A frame is lent to onFrame for the call only: the next chunk is
-		// filled into it.
+		// filled into it. A chunk that the store holds with another length
+		// than the list gives cannot be it, and is refused as not held.
 		return r.withFrame(func(frame *[]byte) error {
 			for _, item := range items {
+				matched := false
 				held, err := lent(r.store, StoredChunk, item.Hash, func(kept []byte) error {
+					if uint64(len(kept)) != uint64(item.Length) {
+						return nil
+					}
+					matched = true
 					refill(frame, kept)
 					return nil
 				})
 				if err != nil {
 					return err
 				}
-				if !held {
+				if !held || !matched {
 					return notHeld()
 				}
 				if err := onFrame(*frame); err != nil {
@@ -552,10 +580,14 @@ func askOne(peer Peer, request Request, limit int) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if refused.Refusal == RefusalOutOfRange {
+		switch refused.Refusal {
+		case RefusalOutOfRange:
 			return nil, peerError("says that what was asked for lies outside the list or the file")
+		case RefusalNotSupported:
+			return nil, peerError("does not support what was asked for")
+		default:
+			return nil, peerError("does not hold what was asked for")
 		}
-		return nil, peerError("does not hold what was asked for")
 	}
 	return answer, nil
 }
@@ -571,7 +603,13 @@ func askOne(peer Peer, request Request, limit int) ([]byte, error) {
 // A fetch that fails can be started again: it goes on from what the store
 // holds.
 func Fetch(store Store, root Root, peer Peer) (*Summary, error) {
-	intake, err := NewIntake(store, root)
+	return FetchWith(store, root, peer, IntakeOptions{})
+}
+
+// FetchWith takes the whole tree with this root from a peer into a store,
+// with explicit [IntakeOptions].
+func FetchWith(store Store, root Root, peer Peer, options IntakeOptions) (*Summary, error) {
+	intake, err := NewIntakeWith(store, root, options)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +664,233 @@ func Fetch(store Store, root Root, peer Peer) (*Summary, error) {
 	return intake.Finish()
 }
 
+// FetchFile fetches one file and all of its missing chunks from a peer into
+// store, given only the file's [Target] and its [Chunking] mode.
+//
+// This is designed for workflows where an outer protocol (such as Nostr
+// Negentropy or a folder lookup) already knows which file targets are wanted
+// and needs verified chunk-level transfer without walking a full tree. Chunks
+// already held in store are skipped by hash, and every list and chunk is
+// verified before it is stored.
+func FetchFile(store Store, file Target, chunking Chunking, peer Peer) (*FileList, error) {
+	return FetchFileWith(store, file, chunking, peer, IntakeOptions{})
+}
+
+// FetchFileWith fetches one file as [FetchFile] does, with explicit
+// [IntakeOptions].
+func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, options IntakeOptions) (*FileList, error) {
+	if err := file.require(KindFile); err != nil {
+		return nil, err
+	}
+	if !file.Alg().Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	if err := chunking.check(); err != nil {
+		return nil, err
+	}
+	if !options.AllowFixedChunking && !chunking.IsContentDefined() {
+		return nil, invalid("fixed chunking is for tests and is not enabled")
+	}
+
+	// 1. Obtain and verify the FileList from the store or peer.
+	list, err := loadFile(store, file)
+	switch {
+	case err == nil && list != nil:
+		if err := list.CheckChunking(chunking); err != nil {
+			return nil, err
+		}
+	case err == nil:
+		list, err = fetchFileList(store, file, chunking, peer)
+		if err != nil {
+			return nil, err
+		}
+	case errors.Is(err, ErrCorrupt):
+		if err := store.Remove(StoredFileList, file.Hash); err != nil {
+			return nil, err
+		}
+		list, err = fetchFileList(store, file, chunking, peer)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+
+	// 2. Determine which unique chunks are missing from store.
+	type missingChunk struct {
+		index uint64
+		item  ChunkRef
+	}
+	seen := make(map[Hash]uint32)
+	var missing []missingChunk
+	for index, item := range list.Items() {
+		if knownLen, exists := seen[item.Hash]; exists {
+			if knownLen == item.Length {
+				continue
+			}
+			return nil, sizeMismatch("a chunk that is listed with two lengths", uint64(knownLen), uint64(item.Length))
+		}
+		seen[item.Hash] = item.Length
+		size, found, err := storeSize(store, StoredChunk, item.Hash)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			missing = append(missing, missingChunk{index: uint64(index), item: item})
+			continue
+		}
+		if size == uint64(item.Length) {
+			continue
+		}
+		kept, stillFound, err := store.Get(StoredChunk, item.Hash)
+		if err != nil {
+			return nil, err
+		}
+		if !stillFound {
+			missing = append(missing, missingChunk{index: uint64(index), item: item})
+			continue
+		}
+		if HashOf(item.Alg(), kept) == item.Hash {
+			return nil, sizeMismatch("a held chunk", uint64(item.Length), size)
+		}
+		if err := store.Remove(StoredChunk, item.Hash); err != nil {
+			return nil, err
+		}
+		missing = append(missing, missingChunk{index: uint64(index), item: item})
+	}
+
+	// 3. Fetch missing chunks in pipelined contiguous ranges, verifying every
+	//    chunk against the verified FileList before storing it.
+	type chunkRun struct {
+		start uint64
+		items []ChunkRef
+	}
+	for len(missing) > 0 {
+		var runs []chunkRun
+		cursor := 0
+		for cursor < len(missing) && len(runs) < requestsPerRound {
+			start := missing[cursor].index
+			items := []ChunkRef{missing[cursor].item}
+			cursor++
+			for cursor < len(missing) &&
+				len(items) < fileChunksPerRequest &&
+				missing[cursor].index == start+uint64(len(items)) {
+				items = append(items, missing[cursor].item)
+				cursor++
+			}
+			runs = append(runs, chunkRun{start: start, items: items})
+		}
+
+		asks := make([]Asked, len(runs))
+		for place, run := range runs {
+			req := RequestChunks(file.Hash, run.start, uint32(len(run.items)))
+			longest := 0
+			for _, item := range run.items {
+				longest = max(longest, int(item.Length))
+			}
+			asks[place] = Asked{Request: req.Encode(), Limit: max(longest+1, 2)}
+		}
+
+		taken := make([]int, len(runs))
+		refused := make([]bool, len(runs))
+		err := askAll(peer, asks, func(place int, frame []byte) error {
+			if place < 0 || place >= len(runs) {
+				return peerError("answered a request that was not sent")
+			}
+			if refused[place] {
+				return peerError("sent more after it refused")
+			}
+			sent, err := DecodeFrame(frame)
+			if err != nil {
+				return err
+			}
+			switch sent.Kind {
+			case FrameRefused:
+				refused[place] = true
+				return nil
+			case FrameChunk:
+				items := runs[place].items
+				if taken[place] >= len(items) {
+					return tooMuch()
+				}
+				item := items[taken[place]]
+				if err := checkChunk(item, sent.Bytes, "a chunk"); err != nil {
+					return err
+				}
+				if err := store.Put(StoredChunk, item.Hash, sent.Bytes); err != nil {
+					return err
+				}
+				taken[place]++
+				return nil
+			default:
+				return otherKind()
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, got := range taken {
+			if got == 0 {
+				return nil, peerError("does not hold what the file needs")
+			}
+		}
+
+		var nextMissing []missingChunk
+		for place, run := range runs {
+			got := taken[place]
+			if got < len(run.items) {
+				if refused[place] {
+					return nil, peerError("does not hold what the file needs")
+				}
+				for offset := got; offset < len(run.items); offset++ {
+					nextMissing = append(nextMissing, missingChunk{
+						index: run.start + uint64(offset),
+						item:  run.items[offset],
+					})
+				}
+			}
+		}
+		nextMissing = append(nextMissing, missing[cursor:]...)
+		missing = nextMissing
+	}
+
+	return list, nil
+}
+
+func fetchFileList(store Store, file Target, chunking Chunking, peer Peer) (*FileList, error) {
+	_, most := chunking.CountBounds(file.Size)
+	most = min(most, MaxListItems)
+	limit := max(timesPlus(most, file.Alg().ListItemBytes(), 1), 2)
+	frame, err := askOne(peer, RequestFile(file.Hash), limit)
+	if err != nil {
+		return nil, err
+	}
+	shown, err := DecodeFrame(frame)
+	if err != nil {
+		return nil, err
+	}
+	if shown.Kind != FrameFileList {
+		return nil, otherKind()
+	}
+	list, err := DecodeFileList(file.Alg(), shown.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if list.Hash() != file.Hash {
+		return nil, hashMismatch("a file's list")
+	}
+	if list.Size() != file.Size {
+		return nil, sizeMismatch("a file's list", file.Size, list.Size())
+	}
+	if err := list.CheckChunking(chunking); err != nil {
+		return nil, err
+	}
+	if err := store.Put(StoredFileList, file.Hash, shown.Bytes); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 // Entries is a branch of a folder's entries, as a peer showed it and as it was
 // checked.
 type Entries struct {
@@ -649,10 +914,16 @@ type Remote struct {
 
 // OpenRemote asks the peer for the record of root, and checks it.
 func OpenRemote(peer Peer, root Root) (*Remote, error) {
+	return OpenRemoteWith(peer, root, IntakeOptions{})
+}
+
+// OpenRemoteWith asks the peer for the record of root, and checks it with
+// explicit [IntakeOptions].
+func OpenRemoteWith(peer Peer, root Root, options IntakeOptions) (*Remote, error) {
 	if !root.Alg().Valid() {
 		return nil, invalid("an unknown hash algorithm")
 	}
-	frame, err := askOne(peer, RequestRecord(root), MaxRecordBytes)
+	frame, err := askOne(peer, RequestRecord(root), root.Alg().MaxRecordBytes())
 	if err != nil {
 		return nil, err
 	}
@@ -665,6 +936,9 @@ func OpenRemote(peer Peer, root Root) (*Remote, error) {
 	}
 	if record.Alg() != root.Alg() {
 		return nil, invalid("a record uses another hash algorithm than its root")
+	}
+	if !options.AllowFixedChunking && !record.Chunking().IsContentDefined() {
+		return nil, invalid("fixed chunking is for tests and is not enabled")
 	}
 	return &Remote{peer: peer, root: root, record: record}, nil
 }
@@ -874,6 +1148,7 @@ func (r *Remote) Have(file Target) (*HaveMap, error) {
 	}
 	chunking := r.record.Chunking()
 	_, most := chunking.CountBounds(file.Size)
+	most = min(most, MaxListItems)
 	frame, err := askOne(r.peer, RequestHave(file.Hash), timesPlus((most+7)/8, 1, 9))
 	if err != nil {
 		return nil, err
@@ -897,21 +1172,130 @@ type writtenList struct {
 	hash Hash
 }
 
-// Export writes a whole tree to out as one stream: the bundle's first
-// bytes, the record, and then every list and every chunk once, each after
-// what names it. Import reads it back. If out has a Flush method, as a
-// buffered writer has, it is called once the bundle is written.
+type shortIndexEntry struct {
+	tag      byte
+	digest   [32]byte
+	offset   uint64
+	frameLen uint32
+}
+
+type longIndexEntry struct {
+	tag      byte
+	digest   [64]byte
+	offset   uint64
+	frameLen uint32
+}
+
+// exportIndex holds compact in-memory index entries during Export, specialized
+// by digest width so SHA-256 bundles never allocate 64-byte digest slots.
+type exportIndex struct {
+	alg   HashAlg
+	short []shortIndexEntry
+	long  []longIndexEntry
+}
+
+func (e *exportIndex) len() int {
+	if e.alg == HashAlgSHA256 {
+		return len(e.short)
+	}
+	return len(e.long)
+}
+
+func (e *exportIndex) push(tag FrameKind, hash Hash, offset uint64, frameLen uint32) {
+	if e.alg == HashAlgSHA256 {
+		var d [32]byte
+		copy(d[:], hash.rawBytes())
+		e.short = append(e.short, shortIndexEntry{tag: byte(tag), digest: d, offset: offset, frameLen: frameLen})
+		return
+	}
+	var d [64]byte
+	copy(d[:], hash.rawBytes())
+	e.long = append(e.long, longIndexEntry{tag: byte(tag), digest: d, offset: offset, frameLen: frameLen})
+}
+
+func (e *exportIndex) writeSorted(out io.Writer) error {
+	if e.alg == HashAlgSHA256 {
+		slices.SortFunc(e.short, func(a, b shortIndexEntry) int {
+			if a.tag < b.tag {
+				return -1
+			}
+			if a.tag > b.tag {
+				return 1
+			}
+			return bytes.Compare(a.digest[:], b.digest[:])
+		})
+		var buf [1 + 32 + 8 + 4]byte
+		for i := range e.short {
+			entry := &e.short[i]
+			buf[0] = entry.tag
+			copy(buf[1:33], entry.digest[:])
+			binary.BigEndian.PutUint64(buf[33:41], entry.offset)
+			binary.BigEndian.PutUint32(buf[41:45], entry.frameLen)
+			if err := writeAll(out, buf[:]); err != nil {
+				return streamError("write a bundle index", err)
+			}
+		}
+		return nil
+	}
+	slices.SortFunc(e.long, func(a, b longIndexEntry) int {
+		if a.tag < b.tag {
+			return -1
+		}
+		if a.tag > b.tag {
+			return 1
+		}
+		return bytes.Compare(a.digest[:], b.digest[:])
+	})
+	var buf [1 + 64 + 8 + 4]byte
+	for i := range e.long {
+		entry := &e.long[i]
+		buf[0] = entry.tag
+		copy(buf[1:65], entry.digest[:])
+		binary.BigEndian.PutUint64(buf[65:73], entry.offset)
+		binary.BigEndian.PutUint32(buf[73:77], entry.frameLen)
+		if err := writeAll(out, buf[:]); err != nil {
+			return streamError("write a bundle index", err)
+		}
+	}
+	return nil
+}
+
+// Export writes a whole tree to out as one stream: the SCIONIC\x02 header, the
+// record, every list and every chunk once (each after what names it), a
+// zero-length end-of-frames sentinel, a sorted fixed-width lookup index, and a
+// 28-byte SCIONIDX trailer.
+//
+// [Import] streams and verifies the bundle sequentially without seeking;
+// [BundleStore] seeks directly into the sorted index for O(log N) random-access
+// reads without unpacking. If out has a Flush method, as a buffered writer has,
+// it is called once the bundle is written.
 func Export(store Store, root Root, out io.Writer) error {
 	record, err := RecordOf(store, root)
 	if err != nil {
 		return err
 	}
+	alg := root.Alg()
 	if err := writeAll(out, []byte(BundleMagic)); err != nil {
 		return streamError("write a bundle", err)
 	}
-	if err := WriteFrame(out, record.Encode()); err != nil {
+	offset := uint64(len(BundleMagic))
+	index := exportIndex{alg: alg}
+
+	recordBytes := record.Encode()
+	if uint64(len(recordBytes)) > 0xFFFF_FFFF {
+		return limitExceeded("a frame", 0xFFFF_FFFF, uint64(len(recordBytes)))
+	}
+	recordLen := uint32(len(recordBytes))
+	if err := WriteFrame(out, recordBytes); err != nil {
 		return err
 	}
+	index.push(FrameRecord, root.Hash(), offset, recordLen)
+	nextOffset, ok := addChecked(offset, 4+uint64(recordLen))
+	if !ok {
+		return sizeOverflow("bundle offset")
+	}
+	offset = nextOffset
+
 	lists := make(map[writtenList]bool)
 	chunks := make(map[Hash]bool)
 	pending := []Target{record.Top()}
@@ -927,9 +1311,20 @@ func Export(store Store, root Root, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			if err := writeFramed(out, FrameFolderList, list.Encode()); err != nil {
+			encoded := list.Encode()
+			if uint64(len(encoded)) >= 0xFFFF_FFFF {
+				return limitExceeded("a frame", 0xFFFF_FFFF, uint64(len(encoded))+1)
+			}
+			frameLen := uint32(len(encoded) + 1)
+			if err := writeFramed(out, FrameFolderList, encoded); err != nil {
 				return err
 			}
+			index.push(FrameFolderList, target.Hash, offset, frameLen)
+			nextOffset, ok := addChecked(offset, 4+uint64(frameLen))
+			if !ok {
+				return sizeOverflow("bundle offset")
+			}
+			offset = nextOffset
 			entries := list.Entries()
 			for at := len(entries) - 1; at >= 0; at-- {
 				pending = append(pending, entries[at].Target())
@@ -940,16 +1335,40 @@ func Export(store Store, root Root, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := writeFramed(out, FrameFileList, list.Encode()); err != nil {
+		encoded := list.Encode()
+		if uint64(len(encoded)) >= 0xFFFF_FFFF {
+			return limitExceeded("a frame", 0xFFFF_FFFF, uint64(len(encoded))+1)
+		}
+		frameLen := uint32(len(encoded) + 1)
+		if err := writeFramed(out, FrameFileList, encoded); err != nil {
 			return err
 		}
+		index.push(FrameFileList, target.Hash, offset, frameLen)
+		nextOffset, ok := addChecked(offset, 4+uint64(frameLen))
+		if !ok {
+			return sizeOverflow("bundle offset")
+		}
+		offset = nextOffset
 		for _, item := range list.Items() {
 			if chunks[item.Hash] {
 				continue
 			}
 			chunks[item.Hash] = true
 			held, err := lendChunk(store, item, func(kept []byte) error {
-				return writeFramed(out, FrameChunk, kept)
+				if uint64(len(kept)) >= 0xFFFF_FFFF {
+					return limitExceeded("a frame", 0xFFFF_FFFF, uint64(len(kept))+1)
+				}
+				chunkFrameLen := uint32(len(kept) + 1)
+				if err := writeFramed(out, FrameChunk, kept); err != nil {
+					return err
+				}
+				index.push(FrameChunk, item.Hash, offset, chunkFrameLen)
+				nextOff, ok := addChecked(offset, 4+uint64(chunkFrameLen))
+				if !ok {
+					return sizeOverflow("bundle offset")
+				}
+				offset = nextOff
+				return nil
 			})
 			if err != nil {
 				return err
@@ -959,43 +1378,201 @@ func Export(store Store, root Root, out io.Writer) error {
 			}
 		}
 	}
+
+	// End-of-frames sentinel (0u32), entry_count (u64 BE), sorted index, and
+	// 28-byte trailer.
+	if err := writeEnd(out); err != nil {
+		return err
+	}
+	entryCount := uint64(index.len())
+	var countBytes [8]byte
+	binary.BigEndian.PutUint64(countBytes[:], entryCount)
+	if err := writeAll(out, countBytes[:]); err != nil {
+		return streamError("write a bundle", err)
+	}
+	indexOffset, ok := addChecked(offset, 12)
+	if !ok {
+		return sizeOverflow("bundle offset")
+	}
+	if err := index.writeSorted(out); err != nil {
+		return err
+	}
+	var trailer [BundleTrailerBytes]byte
+	trailer[0] = alg.Code()
+	binary.BigEndian.PutUint64(trailer[4:12], entryCount)
+	binary.BigEndian.PutUint64(trailer[12:20], indexOffset)
+	copy(trailer[20:28], BundleIndexMagic)
+	if err := writeAll(out, trailer[:]); err != nil {
+		return streamError("write a bundle", err)
+	}
 	return flush(out, "write a bundle")
 }
 
-// Import reads a bundle that Export wrote, and takes the tree with this
-// root from it into a store. Every frame goes through the same checks as a
-// frame from a peer, and the tree must be whole when the stream ends. A
-// frame for something the store holds already is passed over. A frame that
-// nothing in the tree names is an error.
+// Import reads a bundle that Export wrote, and takes the tree with this root
+// from it into a store. Every frame goes through the same checks as a frame
+// from a peer, and the index and trailer are verified in a single sequential
+// pass without seeking. A frame for something the store holds already is
+// passed over. A frame that nothing in the tree names is an error.
 func Import(store Store, root Root, from io.Reader) (*Summary, error) {
+	return ImportWith(store, root, from, IntakeOptions{})
+}
+
+// ImportWith reads a bundle that Export wrote, with explicit [IntakeOptions].
+func ImportWith(store Store, root Root, from io.Reader, options IntakeOptions) (*Summary, error) {
 	input := steadied(from)
 	var magic [len(BundleMagic)]byte
 	if _, err := io.ReadFull(input, magic[:]); err != nil {
+		if failed := input.failed(); failed != nil {
+			return nil, streamError("read a bundle", failed)
+		}
+		return nil, streamError("read a bundle", err)
+	}
+	if err := input.failed(); err != nil {
 		return nil, streamError("read a bundle", err)
 	}
 	if string(magic[:]) != BundleMagic {
 		return nil, invalid("a stream does not start as a bundle does")
 	}
-	intake, err := NewIntake(store, root)
+	intake, err := NewIntakeWith(store, root, options)
 	if err != nil {
 		return nil, err
 	}
+	offset := uint64(len(BundleMagic))
+	var framesSeen uint64
 	for {
 		next, frame, err := readNext(input, intake.FrameLimit())
 		if err != nil {
 			return nil, err
 		}
-		if next == nextClosed {
+		if next == nextEnd {
 			break
 		}
-		if next == nextEnd {
-			return nil, invalid("a frame is empty")
+		if next == nextClosed {
+			return nil, invalid("a bundle ended before its index")
 		}
+		nextOffset, ok := addChecked(offset, 4+uint64(len(frame)))
+		if !ok {
+			return nil, sizeOverflow("bundle offset")
+		}
+		offset = nextOffset
+		framesSeen++
 		if _, err := intake.Accept(frame); err != nil {
 			return nil, err
 		}
 	}
-	return intake.Finish()
+	summary, err := intake.Finish()
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyStreamBundleFooter(input, root, summary, offset, framesSeen); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+func readStreamBundleExact(input *steady, buf []byte) error {
+	if _, err := io.ReadFull(input, buf); err != nil {
+		if failed := input.failed(); failed != nil {
+			return streamError("read a bundle index", failed)
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return invalid("a bundle index or trailer is cut short")
+		}
+		return streamError("read a bundle index", err)
+	}
+	if err := input.failed(); err != nil {
+		return streamError("read a bundle index", err)
+	}
+	return nil
+}
+
+// verifyStreamBundleFooter validates the sorted bundle index and 28-byte
+// trailer in O(1) memory on a streaming reader positioned immediately after
+// the 0u32 end-of-frames sentinel.
+func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, framesEnd, framesSeen uint64) error {
+	alg := root.Alg()
+	dlen := alg.DigestLen()
+	expectedEntries, ok := addChecked(1, summary.Folders)
+	if ok {
+		expectedEntries, ok = addChecked(expectedEntries, summary.Files)
+	}
+	if ok {
+		expectedEntries, ok = addChecked(expectedEntries, summary.Record.Totals().Chunks)
+	}
+	if !ok {
+		return sizeOverflow("bundle entries")
+	}
+
+	var countBytes [8]byte
+	if err := readStreamBundleExact(input, countBytes[:]); err != nil {
+		return err
+	}
+	entryCount := binary.BigEndian.Uint64(countBytes[:])
+	if entryCount != expectedEntries || entryCount > framesSeen {
+		return invalid("a bundle index entry count does not match the tree")
+	}
+
+	width := bundleEntryBytes(alg)
+	var raw [maxBundleEntryBytes]byte
+	var prevTag byte
+	var prevDigest [MaxDigestBytes]byte
+	for idx := uint64(0); idx < entryCount; idx++ {
+		if err := readStreamBundleExact(input, raw[:width]); err != nil {
+			return err
+		}
+		tag, digest, frameOffset, frameLen := decodeIndexEntry(alg, raw[:width])
+		if err := validateFrameBounds(alg, framesEnd, tag, frameOffset, frameLen); err != nil {
+			return err
+		}
+		if idx == 0 {
+			rootHash := root.Hash()
+			if tag != byte(FrameRecord) || frameOffset != uint64(len(BundleMagic)) || !bytes.Equal(digest, rootHash.rawBytes()) {
+				return invalid("a bundle index must begin with the tree record at offset 8")
+			}
+		} else {
+			if tag == byte(FrameRecord) {
+				return invalid("a bundle index holds more than one record")
+			}
+			if tag < prevTag || (tag == prevTag && bytes.Compare(digest, prevDigest[:dlen]) <= 0) {
+				return invalid("a bundle index is not strictly sorted by kind and digest")
+			}
+		}
+		prevTag = tag
+		copy(prevDigest[:dlen], digest)
+	}
+
+	var trailer [BundleTrailerBytes]byte
+	if err := readStreamBundleExact(input, trailer[:]); err != nil {
+		return err
+	}
+	expectedIndexOffset, ok := addChecked(framesEnd, 12)
+	if !ok {
+		return sizeOverflow("bundle offset")
+	}
+	if trailer[0] != alg.Code() ||
+		trailer[1] != 0 || trailer[2] != 0 || trailer[3] != 0 ||
+		binary.BigEndian.Uint64(trailer[4:12]) != entryCount ||
+		binary.BigEndian.Uint64(trailer[12:20]) != expectedIndexOffset ||
+		string(trailer[20:28]) != BundleIndexMagic {
+		return invalid("a bundle trailer does not match its index")
+	}
+
+	// Refuse any trailing bytes after the trailer.
+	var extra [1]byte
+	n, err := input.Read(extra[:])
+	if n > 0 {
+		return invalid("a bundle has bytes after its trailer")
+	}
+	if err == io.EOF {
+		if failed := input.failed(); failed != nil {
+			return streamError("read a bundle trailer", failed)
+		}
+		return nil
+	}
+	if err != nil {
+		return streamError("read a bundle trailer", err)
+	}
+	return nil
 }
 
 // flush sends on what a writer has kept back, if it keeps anything back.
@@ -1018,10 +1595,12 @@ const serveBufferBytes = 2 * RequestsAheadBytes
 // bytes. The answer goes out as its frames, each with its length before it,
 // and then a length of zero. Requests are answered one at a time, in the
 // order they come. If output has a Flush method, as a buffered writer has,
-// it is called after each answer.
+// it is flushed before waiting for more input and before returning.
 //
-// A request that is malformed or too long ends the serving with an error.
-// What is not held is answered with a refusal, and the serving goes on.
+// An unknown request tag within MaxRequestBytes is answered with
+// RefusalNotSupported and the serving goes on. A request that is empty, too
+// long, or a malformed known request ends the serving with an error. What is
+// not held is answered with a refusal, and the serving goes on.
 //
 // Serve reads from the connection until it ends, and may read requests
 // before it answers the ones before them.

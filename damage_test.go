@@ -23,7 +23,7 @@ func TestADamagedChunkIsNamedAndTheStoreIsLeftAsItIs(t *testing.T) {
 	rot := corpusBytes("rot", int(chunk.Length))
 	swapIn(store, StoredChunk, chunk.Hash, rot)
 	for _, workers := range []int{0, 1, 4} {
-		if _, err := VerifyWith(store, root, VerifyOptions{Workers: workers}); !namedAs(err, ErrCorrupt, "a stored chunk", chunk.Hash) {
+		if _, err := VerifyWith(store, root, VerifyOptions{Workers: workers, AllowFixedChunking: true}); !namedAs(err, ErrCorrupt, "a stored chunk", chunk.Hash) {
 			t.Fatalf("%d workers: %v", workers, err)
 		}
 	}
@@ -36,8 +36,8 @@ func TestADamagedChunkIsNamedAndTheStoreIsLeftAsItIs(t *testing.T) {
 func TestDamageIsRemovedWhenAskedAndAFetchMakesTheTreeWhole(t *testing.T) {
 	source, root := sampleTree(t)
 	dest := NewMemoryStore()
-	must[*Summary](t)(Fetch(dest, root, newTestPeer(source)))
-	must[*Summary](t)(Verify(dest, root))
+	must[*Summary](t)(fetchFixed(dest, root, newTestPeer(source)))
+	must[*Summary](t)(verifyFixed(dest, root))
 	model := targetAt(t, dest, root, "weights/model.bin")
 	weights := targetAt(t, dest, root, "weights")
 	list := fileListOf(t, dest, model)
@@ -45,7 +45,7 @@ func TestDamageIsRemovedWhenAskedAndAFetchMakesTheTreeWhole(t *testing.T) {
 	same, other := list.Items()[1], list.Items()[4]
 	swapIn(dest, StoredChunk, same.Hash, corpusBytes("rot-1", int(same.Length)))
 	swapIn(dest, StoredChunk, other.Hash, corpusBytes("rot-2", 7))
-	_, err := VerifyWith(dest, root, VerifyOptions{DiscardDamaged: true})
+	_, err := VerifyWith(dest, root, VerifyOptions{DiscardDamaged: true, AllowFixedChunking: true})
 	var told *Error
 	if !errors.Is(err, ErrMissing) || !errors.As(err, &told) || told.What != "the chunk" {
 		t.Fatal(err)
@@ -56,8 +56,8 @@ func TestDamageIsRemovedWhenAskedAndAFetchMakesTheTreeWhole(t *testing.T) {
 		}
 	}
 	peer := newTestPeer(source)
-	must[*Summary](t)(Fetch(dest, root, peer))
-	must[*Summary](t)(Verify(dest, root))
+	must[*Summary](t)(fetchFixed(dest, root, peer))
+	must[*Summary](t)(verifyFixed(dest, root))
 	if peer.wire.framesOf(FrameChunk) != 2 {
 		t.Fatalf("%d chunks were fetched to mend two", peer.wire.framesOf(FrameChunk))
 	}
@@ -74,11 +74,11 @@ func TestDamageIsRemovedWhenAskedAndAFetchMakesTheTreeWhole(t *testing.T) {
 		{StoredRecord, root.Hash(), bytes.Repeat([]byte{0x20}, 80), "a stored record"},
 	} {
 		swapIn(dest, harm.kind, harm.hash, harm.harmed)
-		if _, err := Verify(dest, root); !namedAs(err, ErrCorrupt, harm.what, harm.hash) {
+		if _, err := verifyFixed(dest, root); !namedAs(err, ErrCorrupt, harm.what, harm.hash) {
 			t.Fatalf("%s: %v", harm.what, err)
 		}
-		must[*Summary](t)(Fetch(dest, root, newTestPeer(source)))
-		must[*Summary](t)(Verify(dest, root))
+		must[*Summary](t)(fetchFixed(dest, root, newTestPeer(source)))
+		must[*Summary](t)(verifyFixed(dest, root))
 	}
 	if !sameStores(dest, source) {
 		t.Fatal("the mended store is not the store that was fetched from")
@@ -101,7 +101,7 @@ func TestAListThatLiesAboutAChunkCannotCostAStoreTheChunk(t *testing.T) {
 	// whatever a list says of them.
 	holder := NewMemoryStore()
 	holder.Put(StoredChunk, item.Hash, whole)
-	if _, err := Fetch(holder, root, newTestPeer(forger)); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := fetchFixed(holder, root, newTestPeer(forger)); !errors.Is(err, ErrSizeMismatch) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(keptIn(t, holder, StoredChunk, item.Hash), whole) {
@@ -109,10 +109,10 @@ func TestAListThatLiesAboutAChunkCannotCostAStoreTheChunk(t *testing.T) {
 	}
 	// The same when the list is in the store already.
 	forger.Put(StoredChunk, item.Hash, whole)
-	if _, err := NewIntake(forger, root); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := intakeFixed(forger, root); !errors.Is(err, ErrSizeMismatch) {
 		t.Fatal(err)
 	}
-	if _, err := VerifyWith(forger, root, VerifyOptions{DiscardDamaged: true}); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := VerifyWith(forger, root, VerifyOptions{DiscardDamaged: true, AllowFixedChunking: true}); !errors.Is(err, ErrSizeMismatch) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(keptIn(t, forger, StoredChunk, item.Hash), whole) {

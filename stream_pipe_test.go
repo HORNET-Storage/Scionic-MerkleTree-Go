@@ -114,7 +114,7 @@ func overAConnection(
 		answered <- err
 	}()
 	dest := NewMemoryStore()
-	_, err := Fetch(dest, root, set(NewStreamPeer(client, client)))
+	_, err := fetchFixed(dest, root, set(NewStreamPeer(client, client)))
 	// The client hangs up, and the answering ends.
 	client.Close()
 	return dest, err, <-answered
@@ -174,7 +174,7 @@ func TestRequestsCanBeSentOneAtATime(t *testing.T) {
 	sent := func(ahead int) []int {
 		dest := NewMemoryStore()
 		got, flights, served := connected(source, RequestsAheadBytes, 1, func(peer *StreamPeer) error {
-			_, err := Fetch(dest, root, peer.Ahead(ahead))
+			_, err := fetchFixed(dest, root, peer.Ahead(ahead))
 			return err
 		})
 		if got != nil || served != nil || !sameStores(dest, source) {
@@ -278,7 +278,7 @@ func TestABundleThatIsWrittenThroughABufferIsWrittenWhole(t *testing.T) {
 	var written bytes.Buffer
 	takes(t, "a bundle", Export(source, root, bufio.NewWriterSize(&written, 1<<20)))
 	dest := NewMemoryStore()
-	if _, err := Import(dest, root, &written); err != nil || !sameStores(dest, source) {
+	if _, err := importFixed(dest, root, &written); err != nil || !sameStores(dest, source) {
 		t.Fatalf("the bundle was not written whole (%v)", err)
 	}
 	// And a buffer that cannot be flushed is told.

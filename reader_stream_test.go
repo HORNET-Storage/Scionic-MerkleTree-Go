@@ -147,7 +147,7 @@ func TestABundleIsTakenInHoweverItIsHandedOverAndNeverWhenItsStreamFails(t *test
 	written := bundle.Bytes()
 	for what, open := range manners(written) {
 		dest := NewMemoryStore()
-		if _, err := Import(dest, root, open()); err != nil || !sameStores(dest, source) {
+		if _, err := importFixed(dest, root, open()); err != nil || !sameStores(dest, source) {
 			t.Fatalf("%s: the bundle was not taken in whole (%v)", what, err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestABundleIsTakenInHoweverItIsHandedOverAndNeverWhenItsStreamFails(t *test
 	failed := errors.New("the connection was lost")
 	for cut := 0; cut <= len(written); cut += max(1, (len(written)-cut)/40) {
 		dest := NewMemoryStore()
-		_, err := Import(dest, root, &scriptedReader{steps: []readStep{{give: written[:cut], err: failed}}})
+		_, err := importFixed(dest, root, &scriptedReader{steps: []readStep{{give: written[:cut], err: failed}}})
 		if !errors.Is(err, failed) {
 			t.Fatalf("a bundle whose stream fails after %d of %d bytes: %v", cut, len(written), err)
 		}
@@ -164,7 +164,7 @@ func TestABundleIsTakenInHoweverItIsHandedOverAndNeverWhenItsStreamFails(t *test
 	}
 	// A stream that stops giving bytes is given up.
 	idle := &idleReader{}
-	if _, err := Import(NewMemoryStore(), root, io.MultiReader(bytes.NewReader(written[:len(written)/2]), idle)); !errors.Is(err, io.ErrNoProgress) || idle.calls > 200 {
+	if _, err := importFixed(NewMemoryStore(), root, io.MultiReader(bytes.NewReader(written[:len(written)/2]), idle)); !errors.Is(err, io.ErrNoProgress) || idle.calls > 200 {
 		t.Fatalf("a bundle whose stream stops: %v, asked %d times", err, idle.calls)
 	}
 }
@@ -182,7 +182,7 @@ func TestAWriterThatTakesFewerBytesThanItIsGivenIsTold(t *testing.T) {
 	short("a part of a file read out", ReadRange(store, model, 10, 100, &shortWriter{}))
 	short("a frame", WriteFrame(&shortWriter{}, []byte("frame")))
 	short("a bundle", Export(store, root, &shortWriter{}))
-	remote := must[*Remote](t)(OpenRemote(newTestPeer(store), root))
+	remote := must[*Remote](t)(openRemoteFixed(newTestPeer(store), root))
 	short("a part of a file read from a peer", remote.Read(model, 0, 1000, &shortWriter{}))
 	// Serving stops, too: what it sent is not what it meant to send.
 	var requests bytes.Buffer

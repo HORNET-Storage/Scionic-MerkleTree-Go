@@ -2,40 +2,89 @@ package scionic
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestBase32ReadsBackWhatItWritesAtEveryLength(t *testing.T) {
+func TestBech32MatchesBIP173AndNIP19AndRoundtripsAtEveryLength(t *testing.T) {
+	// BIP-173 empty-data vector.
+	if got := bech32Encode("a", nil); got != "a12uel5l" {
+		t.Fatalf("bech32 empty vector = %q", got)
+	}
+	if back, err := bech32DecodeLower("a", "a12uel5l"); err != nil || len(back) != 0 {
+		t.Fatalf("bech32 empty decode = %x (%v)", back, err)
+	}
+	// Official Nostr NIP-19 npub vector.
+	pubkey := mustHex(t, "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d")
+	const nip19Npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
+	if got := bech32Encode("npub", pubkey); got != nip19Npub {
+		t.Fatalf("NIP-19 npub = %q, want %q", got, nip19Npub)
+	}
+	if back, err := bech32DecodeLower("npub", nip19Npub); err != nil || !bytes.Equal(back, pubkey) {
+		t.Fatalf("NIP-19 decode = %x (%v)", back, err)
+	}
+	// Roundtrip at every length from 0 to 72 (exceeding BIP-173's 90-char cap).
 	data := make([]byte, 72)
 	for at := range data {
 		data[at] = byte(at * 37 % 251)
 	}
 	for length := range data {
-		text := base32Lower(data[:length])
-		back, err := base32LowerDecode(text)
+		text := bech32Encode(RootHRP, data[:length])
+		back, err := bech32DecodeLower(RootHRP, text)
 		if err != nil || !bytes.Equal(back, data[:length]) {
 			t.Fatalf("length %d: %q read back as %x (%v)", length, text, back, err)
 		}
 	}
-	if got := base32Lower([]byte("foobar")); got != "mzxw6ytboi" {
-		t.Fatalf("foobar is %q", got)
-	}
 }
 
-func TestBase32RefusesOtherLettersAndLeftoverBits(t *testing.T) {
-	for _, text := range []string{"MZXW6", "mzxw1", "mzxw=", "mz xw", "mzxw6ytbo1"} {
-		if _, err := base32LowerDecode(text); err == nil {
-			t.Errorf("%q was read", text)
+func TestBech32RefusesCaseErrorsBadChecksumWrongHRPAndLeftoverBits(t *testing.T) {
+	encoded := bech32Encode("nsci", []byte{0x01, 0x12, 0xab, 0xcd})
+	flipLast := []byte(encoded)
+	if flipLast[len(flipLast)-1] == 'q' {
+		flipLast[len(flipLast)-1] = 'p'
+	} else {
+		flipLast[len(flipLast)-1] = 'q'
+	}
+	for _, bad := range []string{
+		"",
+		"nsci1",
+		"nsci1qqqqq",
+		strings.ToUpper(encoded),
+		"Nsci" + encoded[4:],
+		string(flipLast),
+		bech32Encode("npub", []byte{0x01, 0x12, 0xab, 0xcd}),
+		encoded + "=",
+		encoded + "q",
+		encoded[:len(encoded)-1],
+		"nsci1b" + encoded[5:], // 'b' is not in the Bech32 alphabet
+	} {
+		if _, err := bech32DecodeLower("nsci", bad); !errors.Is(err, ErrInvalidBech32) {
+			t.Errorf("bech32DecodeLower(%q) = %v, want ErrInvalidBech32", bad, err)
 		}
 	}
-	// "my" is one byte and two bits that are zero; "mz" leaves a bit set.
-	if back, err := base32LowerDecode("my"); err != nil || !bytes.Equal(back, []byte{0x66}) {
-		t.Fatalf("my: %x %v", back, err)
+	// Non-zero trailing 5-to-8 padding bits with a valid checksum must be refused.
+	// 1 byte (0x66) encodes to 2 five-bit groups: 01100 (12='v') and 11000 (24='c');
+	// setting the low pad bit gives 11001 (25='e').
+	var groups = []byte{12, 25}
+	chk := bech32HRPExpandPolymod("nsci")
+	var sb strings.Builder
+	sb.WriteString("nsci1")
+	for _, g := range groups {
+		chk = bech32PolymodStep(chk, g)
+		sb.WriteByte(bech32Alphabet[g])
 	}
-	if _, err := base32LowerDecode("mz"); err == nil {
-		t.Fatal("mz was read")
+	for range 6 {
+		chk = bech32PolymodStep(chk, 0)
+	}
+	polymod := chk ^ bech32Const
+	for i := range 6 {
+		sb.WriteByte(bech32Alphabet[(polymod>>(5*(5-i)))&0x1f])
+	}
+	if _, err := bech32DecodeLower("nsci", sb.String()); !errors.Is(err, ErrInvalidBech32) {
+		t.Fatalf("non-zero padding bits were accepted: %v", err)
 	}
 }
 
@@ -61,7 +110,7 @@ func TestHashAlgPropertiesAndParsing(t *testing.T) {
 		HashAlgSHA256.DigestLen() != 32 || HashAlgSHA256.ListItemBytes() != 36 ||
 		HashAlgSHA256.MinEntryBytes() != 46 || HashAlgSHA256.MaxEntryBytes() != 35_244 ||
 		HashAlgSHA256.RecordFixedBytes() != 67 || HashAlgSHA256.MaxRecordBytes() != 35_013 ||
-		HashAlgSHA256.CIDPrefix() != ([4]byte{0x01, 0x55, 0x12, 0x20}) || HashAlgSHA256.Name() != "sha2-256" ||
+		HashAlgSHA256.Name() != "sha2-256" ||
 		HashAlgSHA256.String() != "sha2-256" {
 		t.Fatal("SHA-256 algorithm constants are wrong")
 	}
@@ -69,7 +118,7 @@ func TestHashAlgPropertiesAndParsing(t *testing.T) {
 		HashAlgSHA3_512.DigestLen() != 64 || HashAlgSHA3_512.ListItemBytes() != 68 ||
 		HashAlgSHA3_512.MinEntryBytes() != 78 || HashAlgSHA3_512.MaxEntryBytes() != 35_276 ||
 		HashAlgSHA3_512.RecordFixedBytes() != 99 || HashAlgSHA3_512.MaxRecordBytes() != 35_045 ||
-		HashAlgSHA3_512.CIDPrefix() != ([4]byte{0x01, 0x55, 0x14, 0x40}) || HashAlgSHA3_512.Name() != "sha3-512" ||
+		HashAlgSHA3_512.Name() != "sha3-512" ||
 		HashAlgSHA3_512.String() != "sha3-512" {
 		t.Fatal("SHA3-512 algorithm constants are wrong")
 	}
@@ -84,7 +133,7 @@ func TestHashAlgPropertiesAndParsing(t *testing.T) {
 			t.Fatalf("ParseHashAlg(%q) = %v, %v", alg.Name(), got, err)
 		}
 	}
-	// Unsupported multihash codes (including SHA2-512 0x13, SHA3-256 0x16, BLAKE3 0x1e) are refused.
+	// Unsupported algorithm codes (including SHA2-512 0x13, SHA3-256 0x16, BLAKE3 0x1e) are refused.
 	for _, code := range []byte{0x00, 0x11, 0x13, 0x15, 0x16, 0x1e, 0xff} {
 		if _, ok := HashAlgFromCode(code); ok {
 			t.Fatalf("code %#x was accepted", code)
@@ -187,88 +236,212 @@ func TestAHashIsTheSHA3_512OfTheBytes(t *testing.T) {
 	}
 }
 
-func TestARootIsWrittenAsACIDThatBeginsBafkrei(t *testing.T) {
+func TestARootIsWrittenAsNsciBech32ForSHA256(t *testing.T) {
 	root := RootOfRecord(HashAlgSHA256, []byte("abc"))
 	text := root.String()
-	// The CID of the raw bytes "abc", as other tools write it.
-	if text != "bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu" || len(text) != 59 {
-		t.Fatal(text)
+	if !strings.HasPrefix(text, "nsci1qyf") || len(text) != 66 {
+		t.Fatalf("SHA-256 root is %q (len %d)", text, len(text))
 	}
-	if root.Alg() != HashAlgSHA256 || root.Hash().CID() != text {
-		t.Fatal(root.Alg(), root.Hash().CID())
+	if root.Alg() != HashAlgSHA256 {
+		t.Fatal(root.Alg())
 	}
-	if back, err := ParseRoot(text); err != nil || back != root {
+	raw, err := root.Bytes()
+	if err != nil || len(raw) != 34 || raw[0] != RootVersion || raw[1] != 0x12 || !bytes.Equal(raw[2:], root.Hash().Bytes()) {
+		t.Fatalf("Bytes = %x (%v)", raw, err)
+	}
+	if back, err := ParseRootBytes(raw); err != nil || back != root {
 		t.Fatal(back, err)
 	}
-	if back, err := ParseCID(text); err != nil || back != root.Hash() {
+	if back, err := ParseRoot(text); err != nil || back != root {
 		t.Fatal(back, err)
 	}
 }
 
-func TestASHA3_512RootIsWrittenAsACIDThatBeginsBafkriq(t *testing.T) {
+func TestASHA3_512RootIsWrittenAsNsciBech32(t *testing.T) {
 	root := RootOfRecord(HashAlgSHA3_512, []byte("abc"))
 	text := root.String()
-	if !strings.HasPrefix(text, "bafkriq") || len(text) != 110 {
-		t.Fatalf("SHA3-512 CID is %q (len %d)", text, len(text))
+	if !strings.HasPrefix(text, "nsci1qy2") || len(text) != 117 {
+		t.Fatalf("SHA3-512 root is %q (len %d)", text, len(text))
 	}
-	if root.Alg() != HashAlgSHA3_512 || root.Hash().CID() != text {
-		t.Fatal(root.Alg(), root.Hash().CID())
+	if root.Alg() != HashAlgSHA3_512 {
+		t.Fatal(root.Alg())
 	}
-	if back, err := ParseRoot(text); err != nil || back != root {
+	raw, err := root.Bytes()
+	if err != nil || len(raw) != 66 || raw[0] != RootVersion || raw[1] != 0x14 || !bytes.Equal(raw[2:], root.Hash().Bytes()) {
+		t.Fatalf("Bytes = %x (%v)", raw, err)
+	}
+	if back, err := ParseRootBytes(raw); err != nil || back != root {
 		t.Fatal(back, err)
 	}
-	if back, err := ParseCID(text); err != nil || back != root.Hash() {
+	if back, err := ParseRoot(text); err != nil || back != root {
 		t.Fatal(back, err)
 	}
 }
 
 func TestOnlyTheOneSpellingOfARootIsRead(t *testing.T) {
-	sha256Text := RootOfRecord(HashAlgSHA256, []byte("abc")).String()
-	sha3Text := RootOfRecord(HashAlgSHA3_512, []byte("abc")).String()
+	sha256Root := RootOfRecord(HashAlgSHA256, []byte("abc"))
+	sha256Text := sha256Root.String()
+	sha3Root := RootOfRecord(HashAlgSHA3_512, []byte("abc"))
+	sha3Text := sha3Root.String()
+	flipLast := func(s string) string {
+		b := []byte(s)
+		if b[len(b)-1] == 'q' {
+			b[len(b)-1] = 'p'
+		} else {
+			b[len(b)-1] = 'q'
+		}
+		return string(b)
+	}
+	sha2Bytes, err := sha256Root.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	others := []string{
 		strings.ToUpper(sha256Text),
 		sha256Text[1:],
-		sha256Text[:58],
-		sha256Text + "a",
-		strings.Replace(sha256Text, "bafkrei", "bafirei", 1),
-		strings.Replace(sha256Text, "bafkrei", "bafybei", 1),
-		strings.Replace(sha256Text, "bafkrei", "bafkr4i", 1), // blake3 (0x1e)
+		sha256Text[:65],
+		sha256Text + "q",
+		flipLast(sha256Text),
 		sha256Text + "=",
+		" " + sha256Text,
+		sha256Text + "\n",
+		sha256Text + "\x00",
+		"bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu",
+		"bafkqaaa",
+		"QmYwAPJzv5CZsnAzt8auVZRn5W2mN4q8G5n6kM5q9c7x1a",
+		"npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg",
+		bech32Encode("npub", sha2Bytes),
+		bech32Encode(RootHRP, append([]byte{0x00, 0x12}, make([]byte, 32)...)), // version 0
+		bech32Encode(RootHRP, append([]byte{0x02, 0x12}, make([]byte, 32)...)), // version 2
+		bech32Encode(RootHRP, append([]byte{0x01, 0x13}, make([]byte, 64)...)), // sha2-512
+		bech32Encode(RootHRP, append([]byte{0x01, 0x1e}, make([]byte, 32)...)), // blake3
+		bech32Encode(RootHRP, append([]byte{0x01, 0x12}, make([]byte, 64)...)), // sha2-256 with 64 bytes
+		bech32Encode(RootHRP, append([]byte{0x01, 0x14}, make([]byte, 32)...)), // sha3-512 with 32 bytes
 		strings.ToUpper(sha3Text),
 		sha3Text[1:],
-		sha3Text[:109],
-		sha3Text + "a",
-		strings.Replace(sha3Text, "bafkriq", "bafkrig", 1), // sha2-512 (0x13)
-		strings.Replace(sha3Text, "bafkriq", "bafyriq", 1), // wrong codec
+		sha3Text[:116],
+		sha3Text + "q",
+		flipLast(sha3Text),
 		sha3Text + "=",
 		"",
 	}
-	// The last letter of a SHA-256 CID carries two bits that must be zero.
-	last := byte('b')
-	if sha256Text[len(sha256Text)-1] == 'b' {
-		last = 'c'
-	}
-	others = append(others, sha256Text[:len(sha256Text)-1]+string(last))
-	// The last letter of a SHA3-512 CID carries one bit that must be zero.
-	last512 := byte('b')
-	if sha3Text[len(sha3Text)-1] == 'b' {
-		last512 = 'd'
-	}
-	others = append(others, sha3Text[:len(sha3Text)-1]+string(last512))
-	// A 110-char CID error keeps the full CID (truncated only past 120 chars).
+	// A 117-char root error keeps the full root (truncated only past 128 chars).
 	var told *Error
 	if _, err := ParseRoot(strings.ToUpper(sha3Text)); !errors.Is(err, ErrInvalidRoot) || !errors.As(err, &told) || told.Detail != strings.ToUpper(sha3Text) {
 		t.Fatalf("SHA3-512 invalid root error was truncated too early: %v", err)
 	}
-	if _, err := ParseRoot(strings.Repeat("b", 200)); !errors.Is(err, ErrInvalidRoot) || !errors.As(err, &told) || len(told.Detail) != 120 {
-		t.Fatalf("long invalid root was not cut to 120 chars: %v (len %d)", err, len(told.Detail))
+	if _, err := ParseRoot(strings.Repeat("n", 200)); !errors.Is(err, ErrInvalidRoot) || !errors.As(err, &told) || len(told.Detail) != 128 {
+		t.Fatalf("long invalid root was not cut to 128 chars: %v (len %d)", err, len(told.Detail))
 	}
 	for _, other := range others {
 		if _, err := ParseRoot(other); err == nil {
 			t.Errorf("%q was read as a root", other)
 		}
-		if _, err := ParseCID(other); err == nil {
-			t.Errorf("%q was read as a CID", other)
+	}
+	// Malformed binary roots are refused strictly.
+	wrongVersion := slices.Clone(sha2Bytes)
+	wrongVersion[0] = 0x02
+	wrongAlg := slices.Clone(sha2Bytes)
+	wrongAlg[1] = 0x13 // sha2-512
+	for _, bad := range [][]byte{
+		nil,
+		sha2Bytes[:33],
+		append(slices.Clone(sha2Bytes), 0),
+		wrongVersion,
+		wrongAlg,
+		{0x01, 0x12},
+		append([]byte{0x01, 0x12}, make([]byte, 64)...),
+		append([]byte{0x01, 0x14}, make([]byte, 32)...),
+	} {
+		if _, err := ParseRootBytes(bad); !errors.Is(err, ErrInvalidData) {
+			t.Errorf("ParseRootBytes(%x) = %v, want ErrInvalidData", bad, err)
 		}
+	}
+}
+
+func TestZeroValueRootNeverEmitsValidRootAndTextMarshalingRoundtrips(t *testing.T) {
+	// Unset Root{} and Hash{} must never emit a valid root or serialize silently.
+	var zeroRoot Root
+	if got := zeroRoot.String(); got != "<invalid root>" {
+		t.Fatalf("zero Root.String() = %q", got)
+	}
+	if _, err := ParseRoot(zeroRoot.String()); !errors.Is(err, ErrInvalidRoot) {
+		t.Fatalf("ParseRoot(zeroRoot.String()) = %v", err)
+	}
+	if _, err := zeroRoot.Bytes(); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("zero Root.Bytes() = %v", err)
+	}
+	if _, err := zeroRoot.MarshalText(); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("zero Root.MarshalText() = %v", err)
+	}
+	var zeroHash Hash
+	if !zeroHash.IsZero() {
+		t.Fatal("zero Hash.IsZero() must be true")
+	}
+	if _, err := zeroHash.MarshalText(); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("zero Hash.MarshalText() = %v", err)
+	}
+	if _, err := HashAlg(0).MarshalText(); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("HashAlg(0).MarshalText() = %v", err)
+	}
+
+	// Root, Hash, HashAlg TextMarshaler / TextUnmarshaler and JSON roundtrip.
+	for _, alg := range []HashAlg{HashAlgSHA256, HashAlgSHA3_512} {
+		rawAlg, err := json.Marshal(alg)
+		if err != nil || string(rawAlg) != `"`+alg.Name()+`"` {
+			t.Fatalf("json.Marshal(%v) = %s (%v)", alg, rawAlg, err)
+		}
+		var backAlg HashAlg
+		if err := json.Unmarshal(rawAlg, &backAlg); err != nil || backAlg != alg {
+			t.Fatalf("json.Unmarshal(%s) = %v (%v)", rawAlg, backAlg, err)
+		}
+
+		hash := HashOf(alg, []byte("abc"))
+		rawHash, err := json.Marshal(hash)
+		if err != nil || string(rawHash) != `"`+hash.Hex()+`"` {
+			t.Fatalf("json.Marshal(%v) = %s (%v)", hash, rawHash, err)
+		}
+		var backHash Hash
+		if err := json.Unmarshal(rawHash, &backHash); err != nil || backHash != hash {
+			t.Fatalf("json.Unmarshal(%s) = %v (%v)", rawHash, backHash, err)
+		}
+
+		root := RootOfRecord(alg, []byte("abc"))
+		rawRoot, err := json.Marshal(root)
+		if err != nil || string(rawRoot) != `"`+root.String()+`"` {
+			t.Fatalf("json.Marshal(%v) = %s (%v)", root, rawRoot, err)
+		}
+		var backRoot Root
+		if err := json.Unmarshal(rawRoot, &backRoot); err != nil || backRoot != root {
+			t.Fatalf("json.Unmarshal(%s) = %v (%v)", rawRoot, backRoot, err)
+		}
+	}
+
+	// Unmarshal errors on bad hex / bad alg / bad root.
+	var h Hash
+	for _, bad := range []string{`""`, `"abcd"`, `"` + strings.ToUpper(SHA256([]byte("a")).Hex()) + `"`} {
+		if err := json.Unmarshal([]byte(bad), &h); err == nil {
+			t.Errorf("json.Unmarshal(%s) into Hash succeeded", bad)
+		}
+	}
+	var a HashAlg
+	if err := json.Unmarshal([]byte(`"blake3"`), &a); err == nil {
+		t.Fatal("json.Unmarshal blake3 into HashAlg succeeded")
+	}
+	var r Root
+	for _, bad := range []string{`"bafkqaaa"`, `"bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu"`, `""`} {
+		if err := json.Unmarshal([]byte(bad), &r); err == nil {
+			t.Fatalf("json.Unmarshal(%s) into Root succeeded", bad)
+		}
+	}
+
+	// Go 1.24+ encoding/json omitzero omits unset Hash and unset Root cleanly.
+	type optional struct {
+		Root Root `json:"root,omitzero"`
+		Hash Hash `json:"hash,omitzero"`
+	}
+	encoded, err := json.Marshal(optional{})
+	if err != nil || string(encoded) != "{}" {
+		t.Fatalf("omitzero marshal = %s (%v)", encoded, err)
 	}
 }

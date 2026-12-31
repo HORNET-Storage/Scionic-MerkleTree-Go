@@ -277,6 +277,19 @@ func (t *listTree) count() uint64 {
 	return uint64(len(t.leaves))
 }
 
+// estimatedBytes is an approximate in-memory footprint of the list tree.
+func (t *listTree) estimatedBytes() uint64 {
+	// Node is Hash (65 bytes padded to 72) + Size (8 bytes) = 80 bytes.
+	const nodeBytes = 80
+	total := uint64(len(t.leaves)) * nodeBytes
+	total = addSaturating(total, uint64(len(t.names))*16)
+	for _, level := range t.levels {
+		total = addSaturating(total, 24)
+		total = addSaturating(total, uint64(len(level))*nodeBytes)
+	}
+	return total
+}
+
 // top is the node on top of the list.
 func (t *listTree) top() (Node, error) {
 	if len(t.leaves) == 0 {

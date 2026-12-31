@@ -68,7 +68,7 @@ func TestAFolderIsTheSameWhenThreadsOutnumberItsFiles(t *testing.T) {
 	for _, workers := range []int{1, 2, 64} {
 		store := NewMemoryStore()
 		root := must[Root](t)(Build(store, folder, BuildOptions{Chunking: smallChunks(t), Workers: workers}))
-		must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Workers: workers}))
+		must[*Summary](t)(VerifyWith(store, root, VerifyOptions{Workers: workers, AllowFixedChunking: true}))
 		roots = append(roots, root)
 		stores = append(stores, contentsOf(store))
 	}
@@ -252,7 +252,7 @@ func TestAStoreThatFallsOverDoesNotLeaveAFileOrACheckWaiting(t *testing.T) {
 	for _, workers := range []int{1, 2, 8} {
 		what := fmt.Sprintf("a check with %d workers", workers)
 		raised := endsByFalling(t, what, func() {
-			VerifyWith(fallingOnGet{store}, root, VerifyOptions{Workers: workers})
+			VerifyWith(fallingOnGet{store}, root, VerifyOptions{Workers: workers, AllowFixedChunking: true})
 		})
 		if raised != "this store falls over" {
 			t.Fatalf("%s fell over with %v", what, raised)

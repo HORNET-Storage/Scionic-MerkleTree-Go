@@ -136,7 +136,7 @@ type tamper = func(request []byte, frames [][]byte) [][]byte
 func fetchTampered(t *testing.T, source *MemoryStore, root Root, change tamper) (*MemoryStore, error) {
 	t.Helper()
 	dest := NewMemoryStore()
-	_, err := Fetch(dest, root, tamperingPeer(source, change))
+	_, err := fetchFixed(dest, root, tamperingPeer(source, change))
 	assertOnlyFrom(t, dest, source)
 	return dest, err
 }
@@ -156,7 +156,7 @@ func TestAnyChangedByteOfAnyFrameIsRefused(t *testing.T) {
 	source, root := sampleTree(t)
 	// How many frames an honest fetch of the sample takes.
 	honest := newTestPeer(source)
-	if _, err := Fetch(NewMemoryStore(), root, honest); err != nil {
+	if _, err := fetchFixed(NewMemoryStore(), root, honest); err != nil {
 		t.Fatal(err)
 	}
 	if len(honest.wire.frames) != 88 {
@@ -178,7 +178,7 @@ func TestAnyChangedByteOfAnyFrameIsRefused(t *testing.T) {
 			if err == nil {
 				t.Fatalf("frame %d, place %d: a changed byte was taken", target, place)
 			}
-			if _, err := Verify(dest, root); err == nil {
+			if _, err := verifyFixed(dest, root); err == nil {
 				t.Fatalf("frame %d, place %d: the tree counts as whole", target, place)
 			}
 		}
@@ -339,7 +339,7 @@ func TestAMadeUpChildUnderAFolderOrAFileIsRefused(t *testing.T) {
 		}
 	}
 	peer := tamperingPeer(source, answering(AskFolderName, oracleFolderBranchFrame(four, 3, 4)))
-	remote := must[*Remote](t)(OpenRemote(peer, root))
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
 	if _, _, err := remote.Entry(weights, "zz-made-up"); err == nil {
 		t.Fatal("a made-up entry was shown as the folder's")
 	}
@@ -435,7 +435,7 @@ func TestARealChildsBranchDoesNotCarryAnotherChild(t *testing.T) {
 					}
 					return [][]byte{forged.frame}
 				})
-				remote := must[*Remote](t)(OpenRemote(peer, root))
+				remote := must[*Remote](t)(openRemoteFixed(peer, root))
 				answer, found, err := remote.Entry(weights, name)
 				unchanged := !forged.isPlain && string(entries[place].name) == name
 				if (forged.isPlain || unchanged) && isItsPlace {
@@ -468,7 +468,7 @@ func TestARealChildsBranchDoesNotCarryAnotherChild(t *testing.T) {
 	}
 	elsewhere := oracleFrame(byte(FrameFileBranch), must[*FileBranch](t)(fileList.Open(0, 3)).Encode())
 	peer := tamperingPeer(source, answering(AskFileBytes, elsewhere))
-	remote := must[*Remote](t)(OpenRemote(peer, root))
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
 	var out bytes.Buffer
 	if err := remote.Read(model, 100, 40, &out); !errors.Is(err, ErrNotWanted) || out.Len() != 0 {
 		t.Fatalf("%d bytes were handed out (%v)", out.Len(), err)
@@ -530,7 +530,7 @@ func TestAFileIsNeverTakenForAFolderNorAListForAChunk(t *testing.T) {
 	odd := must[Target](t)(builder.FileFromBytes(listBytes))
 	oddRoot := must[Root](t)(builder.Finish(odd, ExtraData{}))
 	dest := NewMemoryStore()
-	if _, err := Fetch(dest, oddRoot, newTestPeer(store)); err != nil {
+	if _, err := fetchFixed(dest, oddRoot, newTestPeer(store)); err != nil {
 		t.Fatal(err)
 	}
 	plain := SHA256(listBytes)
@@ -576,7 +576,7 @@ func TestAFileIsNotGivenAnotherFilesChunks(t *testing.T) {
 			}
 			return slices.Clone(shardChunks)
 		})
-		remote := must[*Remote](t)(OpenRemote(peer, root))
+		remote := must[*Remote](t)(openRemoteFixed(peer, root))
 		var out bytes.Buffer
 		if err := remote.Read(model, 0, 64, &out); err == nil || out.Len() != 0 {
 			t.Fatalf("swap: %v: %d bytes of another chunk were handed out (%v)", swap, out.Len(), err)
@@ -585,7 +585,7 @@ func TestAFileIsNotGivenAnotherFilesChunks(t *testing.T) {
 	// A stretch of one file, answered with the branch of another file's list.
 	otherBranch := oracleFrame(byte(FrameFileBranch), must[*FileBranch](t)(fileListOf(t, source, shard).Open(0, 4)).Encode())
 	peer := tamperingPeer(source, answering(AskFileBytes, otherBranch))
-	remote := must[*Remote](t)(OpenRemote(peer, root))
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
 	var out bytes.Buffer
 	if err := remote.Read(model, 0, 64, &out); err == nil || out.Len() != 0 {
 		t.Fatalf("%d bytes were handed out (%v)", out.Len(), err)
@@ -605,13 +605,13 @@ func TestARecordForAnotherRootIsRefused(t *testing.T) {
 	everything := func(with []byte) tamper {
 		return func([]byte, [][]byte) [][]byte { return [][]byte{with} }
 	}
-	if _, err := OpenRemote(tamperingPeer(source, everything(otherRecord)), root); !errors.Is(err, ErrHashMismatch) {
+	if _, err := openRemoteFixed(tamperingPeer(source, everything(otherRecord)), root); !errors.Is(err, ErrHashMismatch) {
 		t.Fatal(err)
 	}
 	// The record that was asked for, with one of its totals changed.
 	changed := keptIn(t, source, StoredRecord, root.Hash())
 	changed[46] ^= 1
-	if _, err := OpenRemote(tamperingPeer(source, everything(changed)), root); err == nil {
+	if _, err := openRemoteFixed(tamperingPeer(source, everything(changed)), root); err == nil {
 		t.Fatal("a record with another total was taken")
 	}
 }
@@ -631,7 +631,7 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	refused := func(frame []byte, what string) {
 		t.Helper()
 		before := contentsOf(dest)
-		intake := must[*Intake](t)(NewIntake(dest, root))
+		intake := must[*Intake](t)(intakeFixed(dest, root))
 		if _, err := intake.Accept(frame); !errors.Is(err, ErrNotWanted) {
 			t.Fatalf("%s: %v", what, err)
 		}
@@ -641,7 +641,7 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	}
 	taken := func(frame []byte, what string) {
 		t.Helper()
-		intake := must[*Intake](t)(NewIntake(dest, root))
+		intake := must[*Intake](t)(intakeFixed(dest, root))
 		if accepted, err := intake.Accept(frame); err != nil || !accepted.Kept {
 			t.Fatalf("%s: %v %v", what, accepted, err)
 		}
@@ -658,13 +658,13 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	refused(topList, "the top folder")
 	refused(readmeList, "a file's list")
 	refused(readmeChunk, "a chunk")
-	if must[*Intake](t)(NewIntake(dest, root)).Record() != nil {
+	if must[*Intake](t)(intakeFixed(dest, root)).Record() != nil {
 		t.Fatal("an intake that was given nothing has a record")
 	}
 	taken(record, "the record")
 	// The record's totals are there to be looked at before anything more is
 	// taken.
-	intake := must[*Intake](t)(NewIntake(dest, root))
+	intake := must[*Intake](t)(intakeFixed(dest, root))
 	if intake.Record() == nil || intake.Record().Totals().Chunks != 76 {
 		t.Fatal("the record's totals are not there to be looked at")
 	}
@@ -684,7 +684,7 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	refused(madeUpChunk, "a made-up chunk")
 	taken(readmeChunk, "a chunk")
 	assertOnlyFrom(t, dest, source)
-	if _, err := must[*Intake](t)(NewIntake(dest, root)).Finish(); !errors.Is(err, ErrMissing) {
+	if _, err := must[*Intake](t)(intakeFixed(dest, root)).Finish(); !errors.Is(err, ErrMissing) {
 		t.Fatal(err)
 	}
 	// A bundle with a made-up chunk in it is refused where the chunk comes,
@@ -693,14 +693,17 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	if err := Export(source, root, &bundle); err != nil {
 		t.Fatal(err)
 	}
+	rawBundle := bundle.Bytes()
+	indexOffset := binary.BigEndian.Uint64(rawBundle[len(rawBundle)-16 : len(rawBundle)-8])
+	framesEnd := indexOffset - 12
 	withLengthOf := func(frame []byte) []byte {
 		return joined(binary.BigEndian.AppendUint32(nil, uint32(len(frame))), frame)
 	}
 	shortChunk := oracleFrame(byte(FrameChunk), []byte("not of this tree"))
 	for _, chunk := range [][]byte{shortChunk, madeUpChunk} {
-		extra := joined(bundle.Bytes(), withLengthOf(chunk))
+		extra := joined(rawBundle[:framesEnd], withLengthOf(chunk), rawBundle[framesEnd:])
 		fresh := NewMemoryStore()
-		if _, err := Import(fresh, root, bytes.NewReader(extra)); !errors.Is(err, ErrNotWanted) {
+		if _, err := importFixed(fresh, root, bytes.NewReader(extra)); !errors.Is(err, ErrNotWanted) {
 			t.Fatal(err)
 		}
 		assertOnlyFrom(t, fresh, source)
@@ -708,7 +711,7 @@ func TestNothingIsKeptBeforeItIsTiedToTheRoot(t *testing.T) {
 	// And one whose first list comes before its record.
 	early := joined(bundle.Bytes()[:8], withLengthOf(topList), bundle.Bytes()[8:])
 	fresh := NewMemoryStore()
-	if _, err := Import(fresh, root, bytes.NewReader(early)); err == nil || len(contentsOf(fresh)) != 0 {
+	if _, err := importFixed(fresh, root, bytes.NewReader(early)); err == nil || len(contentsOf(fresh)) != 0 {
 		t.Fatalf("%d things were kept (%v)", len(contentsOf(fresh)), err)
 	}
 }
@@ -730,11 +733,11 @@ func TestAPeerWhoseOwnStoreIsWrongIsFoundOut(t *testing.T) {
 		source.Put(wrong.kind, wrong.hash, []byte(wrong.content))
 		// One set of checks: the same forgery is refused in the store that
 		// holds it, and by whoever fetches from that store.
-		if _, err := Verify(source, root); err == nil {
+		if _, err := verifyFixed(source, root); err == nil {
 			t.Fatalf("%v: a store that holds a forgery counts as whole", wrong.kind)
 		}
 		dest := NewMemoryStore()
-		if _, err := Fetch(dest, root, newTestPeer(source)); err == nil {
+		if _, err := fetchFixed(dest, root, newTestPeer(source)); err == nil {
 			t.Fatalf("%v: a forgery was fetched", wrong.kind)
 		}
 		assertClean(t, dest)
@@ -744,7 +747,7 @@ func TestAPeerWhoseOwnStoreIsWrongIsFoundOut(t *testing.T) {
 		source.Remove(wrong.kind, wrong.hash)
 		source.Put(wrong.kind, wrong.hash, honest)
 	}
-	if _, err := Verify(source, root); err != nil {
+	if _, err := verifyFixed(source, root); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -771,10 +774,10 @@ func TestCrossAlgorithmAndLegacyV2ForgeriesAreRefused(t *testing.T) {
 		if err == nil || len(contentsOf(dest)) != 0 {
 			t.Fatalf("%s: accepted in Fetch (%v, %d stored)", pair.what, err, len(contentsOf(dest)))
 		}
-		if _, err := OpenRemote(tamperingPeer(source, answering(AskRecord, pair.record)), pair.root); err == nil {
+		if _, err := openRemoteFixed(tamperingPeer(source, answering(AskRecord, pair.record)), pair.root); err == nil {
 			t.Fatalf("%s: accepted in OpenRemote", pair.what)
 		}
-		intake := must[*Intake](t)(NewIntake(NewMemoryStore(), pair.root))
+		intake := must[*Intake](t)(intakeFixed(NewMemoryStore(), pair.root))
 		if _, err := intake.Accept(pair.record); err == nil {
 			t.Fatalf("%s: accepted in Intake", pair.what)
 		}
@@ -787,12 +790,12 @@ func TestCrossAlgorithmAndLegacyV2ForgeriesAreRefused(t *testing.T) {
 	}
 	legacy := bytes.Clone(bundle.Bytes())
 	copy(legacy[:8], "SCIONIC\x01")
-	if _, err := Import(NewMemoryStore(), root256, bytes.NewReader(legacy)); !errors.Is(err, ErrInvalidData) {
+	if _, err := importFixed(NewMemoryStore(), root256, bytes.NewReader(legacy)); !errors.Is(err, ErrInvalidData) {
 		t.Fatalf("legacy SCIONIC\\x01 bundle was not refused: %v", err)
 	}
 
 	// Cross-algorithm targets passed to Remote methods are refused immediately.
-	remote256 := must[*Remote](t)(OpenRemote(NewResponder(source), root256))
+	remote256 := must[*Remote](t)(openRemoteFixed(NewResponder(source), root256))
 	weights512 := targetAt(t, source, root512, "weights")
 	model512 := targetAt(t, source, root512, "weights/model.bin")
 	if _, _, err := remote256.Entry(weights512, "model.bin"); !errors.Is(err, ErrInvalidData) {

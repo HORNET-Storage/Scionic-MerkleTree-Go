@@ -20,7 +20,7 @@ A file is its parts, joined. A file with no parts has no bytes.
   - `lists` and `chunk_list` are in the order a bundle holds them: each after what names it. The bundle itself is given by its length and its SHA-256.
 - **`branches`:** parts of the tree named in `tree`, as they are shown. Each gives the file or folder it is a part of (`of`, with `kind`, `alg`, `hash`, `size`), the items shown (`start` up to `end`), and the `frame`. A library makes the same frame, and checks it against `of`. For a file, the branch starts at byte `starts_at_byte`.
 - **`names`:** one name of a folder, as it is answered. `found` says whether the folder has the name. Either way the frame proves it.
-- **`answers`:** requests, and the frames that the holder of the tree named in `tree` answers with.
+- **`answers`:** requests (including an unknown request tag answered with `Refusal::NotSupported`), and the frames that the holder of the tree named in `tree` answers with.
 - **`connection`:** three of those requests as they are sent on a connection, and everything that comes back.
 - **`refused`:** bytes that must be refused. `as` says what they are offered as:
   - `record`, `request`, `frame`: reading them is an error.
@@ -32,7 +32,7 @@ A file is its parts, joined. A file with no parts has no bytes.
 
 ## Where files are chunked
 
-`../fastcdc-vectors/manifest.json` holds files that are chunked by content. Each case gives where every chunk ends (`boundaries`), every chunk's SHA-256 (`chunk_sha256`), and the hash of the file (`file_hash`).
+`../fastcdc-vectors/manifest.json` (`fastcdc-v1`, standard default) and `../fastcdc-256k-vectors/manifest.json` (`fastcdc-256k-v1`, poor-bandwidth backup) hold files that are chunked by content. Each case gives where every chunk ends (`boundaries`), every chunk's SHA-256 (`chunk_sha256`), and the hash of the file (`file_hash`).
 
 - A case of the kind `corpus` is one part, made from its `seed` and `length` as above.
 - `zeros` is that many zero bytes.

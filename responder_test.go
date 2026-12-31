@@ -212,3 +212,75 @@ func TestAListReadWithItsTreeIsTheListReadAlone(t *testing.T) {
 		t.Fatal("entries out of order were read as a list with its tree")
 	}
 }
+
+func TestResponderRecentCacheBoundsDecodedBytesWithRichExtraData(t *testing.T) {
+	// D8: folder entries carrying 32 ExtraData pairs have high decoded heap
+	// overhead relative to their item count, so Responder.Recent budgets
+	// estimated decoded bytes rather than raw items.
+	store := &countingStore{MemoryStore: NewMemoryStore()}
+	builder := NewBuilder(store, smallChunks(t))
+	file := must[Target](t)(builder.FileFromBytes([]byte("payload")))
+	var rich ExtraData
+	for key := range 32 {
+		rich = must[ExtraData](t)(rich.WithText(fmt.Sprintf("k%02d", key), "v"))
+	}
+	var folders []Hash
+	for id := range 4 {
+		entries := make([]Entry, 0, 10)
+		for n := range 10 {
+			entries = append(entries, must[Entry](t)(NewEntry(fmt.Sprintf("f%d-%02d", id, n), file, rich)))
+		}
+		folders = append(folders, must[Target](t)(builder.Folder(entries)).Hash)
+	}
+	ask := func(responder *Responder, folder Hash) {
+		t.Helper()
+		if err := responder.Answer(RequestFolderName(folder, "f0-00").Encode(), func([]byte) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// With a tight byte budget (~40 KiB), caching one rich folder evicts the
+	// previous one so alternating folders triggers reloads instead of growing
+	// unboundedly.
+	tight := NewResponder(store).Recent(40 * 1024)
+	before := store.listsRead.Load()
+	ask(tight, folders[0])
+	ask(tight, folders[1])
+	ask(tight, folders[0])
+	if reloads := store.listsRead.Load() - before; reloads != 3 {
+		t.Fatalf("tight byte budget reloaded %d times, want 3", reloads)
+	}
+
+	// With the default 64 MiB byte budget, all 4 folders stay cached.
+	generous := NewResponder(store)
+	before = store.listsRead.Load()
+	for range 3 {
+		for _, folder := range folders {
+			ask(generous, folder)
+		}
+	}
+	if reloads := store.listsRead.Load() - before; reloads != 4 {
+		t.Fatalf("default byte budget reloaded %d times, want 4", reloads)
+	}
+}
+
+func TestResponderAskChunksRefusesStoredChunkWithMismatchedLength(t *testing.T) {
+	store := NewMemoryStore()
+	builder := NewBuilder(store, smallChunks(t))
+	file := must[Target](t)(builder.FileFromBytes(corpusBytes("ask-chunks-len", 48)))
+	list := fileListOf(t, store, file)
+	// Replace chunk 1 with bytes of a different length than the list names.
+	swapIn(store, StoredChunk, list.Items()[1].Hash, []byte("short"))
+
+	var frames []Frame
+	err := NewResponder(store).Answer(RequestChunks(file.Hash, 0, 3).Encode(), func(frame []byte) error {
+		frames = append(frames, must[Frame](t)(DecodeFrame(bytes.Clone(frame))))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 2 || frames[0].Kind != FrameChunk || frames[1].Kind != FrameRefused || frames[1].Refusal != RefusalNotHeld {
+		t.Fatalf("unexpected frames for mismatched-length stored chunk: %+v", frames)
+	}
+}

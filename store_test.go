@@ -236,6 +236,26 @@ func TestWhatIsReadFromAStoreIsCheckedBeforeItIsUsed(t *testing.T) {
 	if _, err := loadRecord(store, root); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("a record under another root: %v", err)
 	}
+	// F-07: a stored record whose hash matches root.Hash() under root.Alg(),
+	// but whose encoded record algorithm disagrees with root.Alg(), returns
+	// ErrInvalidData (not ErrCorrupt).
+	file256 := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{item})).Target()
+	rec256 := must[*Record](t)(NewRecord(file256, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: 36}, FastCDCV1, ExtraData{}))
+	rec256Bytes := rec256.Encode()
+	mismatchedRoot512 := RootOfRecord(HashAlgSHA3_512, rec256Bytes)
+	put(StoredRecord, mismatchedRoot512.Hash(), rec256Bytes)
+	if _, err := loadRecord(store, mismatchedRoot512); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("SHA-256 record stored under matching SHA3-512 root: got %v, want ErrInvalidData", err)
+	}
+	item512 := must[ChunkRef](t)(ChunkRefOf(HashAlgSHA3_512, []byte("right")))
+	file512 := must[*FileList](t)(NewFileList(HashAlgSHA3_512, []ChunkRef{item512})).Target()
+	rec512 := must[*Record](t)(NewRecord(file512, Totals{Chunks: 1, ChunkBytes: 5, ListBytes: 68}, FastCDCV1, ExtraData{}))
+	rec512Bytes := rec512.Encode()
+	mismatchedRoot256 := RootOfRecord(HashAlgSHA256, rec512Bytes)
+	put(StoredRecord, mismatchedRoot256.Hash(), rec512Bytes)
+	if _, err := loadRecord(store, mismatchedRoot256); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("SHA3-512 record stored under matching SHA-256 root: got %v, want ErrInvalidData", err)
+	}
 }
 
 // lendingStore lends as it is set to, rightly or not.

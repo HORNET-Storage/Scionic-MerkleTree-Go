@@ -5,15 +5,22 @@ import (
 	"encoding/binary"
 )
 
-// fastcdc-v1: chunking a file by its content (FastCDC, Xia et al.
-// 2016). It is the way a tree's files are chunked. The Rust library's code and
-// the vectors under spec/fastcdc-vectors define its exact bytes, and this
-// file is held to them.
+// Content-defined chunking (FastCDC, Xia et al. 2016):
 //
-// Every constant here is frozen as fastcdc-v1. A change to a size, a mask, a
-// gear entry or the boundary loop would be another way of chunking under
-// another name, never a change to this one: two builders give the same file
-// the same hash only when both cut at the same bytes.
+//   - fastcdc-v1 (standard default): 512 KiB min, 2 MiB target, 8 MiB max.
+//     Use this by default so files deduplicate uniformly across the network.
+//   - fastcdc-256k-v1 (backup for poor or constrained connections): 64 KiB
+//     min, 256 KiB target, 2 MiB max. Shares the exact same frozen gear table
+//     as fastcdc-v1 with sizes and masks scaled down by 8x.
+//
+// The Rust library's code and the vectors under spec/fastcdc-vectors and
+// spec/fastcdc-256k-vectors define their exact bytes, and this file is held
+// to them.
+//
+// Every constant here is frozen. A change to a size, a mask, a gear entry or
+// the boundary loop would be another way of chunking under another name,
+// never a change to an existing one: two builders give the same file the same
+// hash only when both cut at the same bytes.
 const (
 	// FastCDCMinSize is the floor below which no boundary is looked for: the
 	// first FastCDCMinSize bytes of a chunk are not hashed at all. Every chunk
@@ -30,8 +37,26 @@ const (
 	// FastCDCLooseMask selects the top 19 bits. It judges positions at or
 	// after FastCDCTargetSize.
 	FastCDCLooseMask uint64 = 0xFFFF_E000_0000_0000
+
+	// FastCDC256kMinSize is the cut-point skipping floor for fastcdc-256k-v1
+	// (backup profile for poor connections): 64 KiB. Interior chunks are at
+	// least 65,537 bytes.
+	FastCDC256kMinSize = 64 * 1024
+	// FastCDC256kTargetSize is the normalization switch for fastcdc-256k-v1:
+	// 256 KiB.
+	FastCDC256kTargetSize = 256 * 1024
+	// FastCDC256kMaxSize is the forced-cut ceiling for fastcdc-256k-v1: 2 MiB.
+	FastCDC256kMaxSize = 2048 * 1024
+	// FastCDC256kStrictMask selects the top 20 bits of the rolling hash
+	// (boundary <=> h < 2^44) before FastCDC256kTargetSize.
+	FastCDC256kStrictMask uint64 = 0xFFFF_F000_0000_0000
+	// FastCDC256kLooseMask selects the top 16 bits of the rolling hash
+	// (boundary <=> h < 2^48) at or after FastCDC256kTargetSize.
+	FastCDC256kLooseMask uint64 = 0xFFFF_0000_0000_0000
+
 	// FastCDCGearSeedPrefix is what the gear table is made from: entry i is
-	// the first 8 bytes, big-endian, of SHA-256(prefix + the byte i).
+	// the first 8 bytes, big-endian, of SHA-256(prefix + the byte i). Both
+	// fastcdc-v1 and fastcdc-256k-v1 share this frozen gear table.
 	FastCDCGearSeedPrefix = "scionic-fastcdc-v1:gear:"
 )
 
@@ -60,21 +85,29 @@ var fastcdcGear = func() (gear [256]uint64) {
 // below FastCDCTargetSize, and the loose mask the ones from it on. This
 // function gives exactly that, with four hashes at work side by side. The
 // tests hold it against the one-byte loop.
-func fastcdcBoundary(data []byte) int {
+func fastcdcBoundaryProfile(data []byte, minSize, targetSize, maxSize int, strictMask, looseMask uint64) int {
 	length := len(data)
-	if length <= FastCDCMinSize {
+	if length <= minSize {
 		return length
 	}
-	limit := min(length, FastCDCMaxSize)
-	normal := min(FastCDCTargetSize, limit)
+	limit := min(length, maxSize)
+	normal := min(targetSize, limit)
 	var hash uint64
-	if cut, found := fastcdcScan(data, FastCDCMinSize, normal, FastCDCStrictMask, &hash); found {
+	if cut, found := fastcdcScan(data, minSize, normal, strictMask, &hash); found {
 		return cut
 	}
-	if cut, found := fastcdcScan(data, normal, limit, FastCDCLooseMask, &hash); found {
+	if cut, found := fastcdcScan(data, normal, limit, looseMask, &hash); found {
 		return cut
 	}
 	return limit
+}
+
+func fastcdcBoundary(data []byte) int {
+	return fastcdcBoundaryProfile(data, FastCDCMinSize, FastCDCTargetSize, FastCDCMaxSize, FastCDCStrictMask, FastCDCLooseMask)
+}
+
+func fastcdc256kBoundary(data []byte) int {
+	return fastcdcBoundaryProfile(data, FastCDC256kMinSize, FastCDC256kTargetSize, FastCDC256kMaxSize, FastCDC256kStrictMask, FastCDC256kLooseMask)
 }
 
 const (
@@ -166,29 +199,37 @@ func fastcdcScan(data []byte, from, to int, mask uint64, state *uint64) (int, bo
 	return 0, false
 }
 
-// fastcdcBoundaryPlain is the rule as it is written down, one byte a step.
-// The tests hold fastcdcBoundary to it.
-func fastcdcBoundaryPlain(data []byte) int {
+func fastcdcBoundaryPlainProfile(data []byte, minSize, targetSize, maxSize int, strictMask, looseMask uint64) int {
 	length := len(data)
-	if length <= FastCDCMinSize {
+	if length <= minSize {
 		return length
 	}
-	limit := min(length, FastCDCMaxSize)
-	normal := min(FastCDCTargetSize, limit)
+	limit := min(length, maxSize)
+	normal := min(targetSize, limit)
 	var hash uint64
-	for at := FastCDCMinSize; at < normal; at++ {
+	for at := minSize; at < normal; at++ {
 		hash = hash<<1 + fastcdcGear[data[at]]
-		if hash&FastCDCStrictMask == 0 {
+		if hash&strictMask == 0 {
 			return at + 1
 		}
 	}
 	for at := normal; at < limit; at++ {
 		hash = hash<<1 + fastcdcGear[data[at]]
-		if hash&FastCDCLooseMask == 0 {
+		if hash&looseMask == 0 {
 			return at + 1
 		}
 	}
 	return limit
+}
+
+// fastcdcBoundaryPlain is the rule as it is written down, one byte a step.
+// The tests hold fastcdcBoundary to it.
+func fastcdcBoundaryPlain(data []byte) int {
+	return fastcdcBoundaryPlainProfile(data, FastCDCMinSize, FastCDCTargetSize, FastCDCMaxSize, FastCDCStrictMask, FastCDCLooseMask)
+}
+
+func fastcdc256kBoundaryPlain(data []byte) int {
+	return fastcdcBoundaryPlainProfile(data, FastCDC256kMinSize, FastCDC256kTargetSize, FastCDC256kMaxSize, FastCDC256kStrictMask, FastCDC256kLooseMask)
 }
 
 // Cut cuts data into chunks. The chunks are parts of data, in order, and
@@ -197,22 +238,36 @@ func fastcdcBoundaryPlain(data []byte) int {
 // A caller that holds a file in memory cuts it with this, so that every
 // builder cuts the same bytes at the same places.
 func (c Chunking) Cut(data []byte) [][]byte {
-	if size, fixed := c.Fixed(); fixed {
-		chunks := make([][]byte, 0, len(data)/int(size)+1)
+	switch c.kind {
+	case chunkingFixed:
+		if c.fixed == 0 {
+			return nil
+		}
+		size := int(c.fixed)
+		chunks := make([][]byte, 0, len(data)/size+1)
 		for len(data) > 0 {
-			cut := min(len(data), int(size))
+			cut := min(len(data), size)
+			chunks = append(chunks, data[:cut:cut])
+			data = data[cut:]
+		}
+		return chunks
+	case chunkingFastCDC256kV1:
+		chunks := make([][]byte, 0, len(data)/FastCDC256kTargetSize+1)
+		for len(data) > 0 {
+			cut := fastcdc256kBoundary(data)
+			chunks = append(chunks, data[:cut:cut])
+			data = data[cut:]
+		}
+		return chunks
+	default:
+		chunks := make([][]byte, 0, len(data)/FastCDCTargetSize+1)
+		for len(data) > 0 {
+			cut := fastcdcBoundary(data)
 			chunks = append(chunks, data[:cut:cut])
 			data = data[cut:]
 		}
 		return chunks
 	}
-	chunks := make([][]byte, 0, len(data)/FastCDCTargetSize+1)
-	for len(data) > 0 {
-		cut := fastcdcBoundary(data)
-		chunks = append(chunks, data[:cut:cut])
-		data = data[cut:]
-	}
-	return chunks
 }
 
 const (
@@ -263,13 +318,17 @@ func (c *streamChunker) cut(
 	read func(buffer []byte) (int, error),
 	onChunks func(chunks [][]byte) error,
 ) error {
-	longest := FastCDCMaxSize
-	size, fixed := chunking.Fixed()
-	if fixed {
-		longest = int(size)
+	var longest int
+	switch chunking.kind {
+	case chunkingFixed:
+		longest = int(chunking.fixed)
 		most := longest * fixedChunksAtATime
 		room = max(min(room, most), longest)
-	} else {
+	case chunkingFastCDC256kV1:
+		longest = FastCDC256kMaxSize
+		room = max(room, FastCDC256kMaxSize)
+	default:
+		longest = FastCDCMaxSize
 		room = max(room, FastCDCMaxSize)
 	}
 	filled := 0
@@ -302,8 +361,13 @@ func (c *streamChunker) cut(
 			if !ended && len(rest) < longest {
 				break // not settled: fill the window again first
 			}
-			cut := min(len(rest), longest)
-			if !fixed {
+			var cut int
+			switch chunking.kind {
+			case chunkingFixed:
+				cut = min(len(rest), longest)
+			case chunkingFastCDC256kV1:
+				cut = fastcdc256kBoundary(rest)
+			default:
 				cut = fastcdcBoundary(rest)
 			}
 			chunks = append(chunks, rest[:cut:cut])

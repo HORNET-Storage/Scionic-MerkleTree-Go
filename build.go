@@ -101,6 +101,9 @@ func NewBuilderWithHash(store Store, chunking Chunking, alg HashAlg) (*Builder, 
 	if !alg.Valid() {
 		return nil, invalid("an unknown hash algorithm")
 	}
+	if err := chunking.check(); err != nil {
+		return nil, err
+	}
 	return sharingBuilder(store, chunking, alg, helpersForThreads(0)), nil
 }
 
@@ -176,7 +179,12 @@ func (b *Builder) FileAt(path string) (Target, error) {
 
 func (b *Builder) fileFrom(read func(buffer []byte) (int, error)) (Target, error) {
 	room := roomAlone
-	if b.helpers.any() {
+	if b.chunking.kind == chunkingFastCDC256kV1 {
+		room = 2 * FastCDC256kMaxSize
+		if b.helpers.any() {
+			room = 8 * FastCDC256kMaxSize
+		}
+	} else if b.helpers.any() {
 		room = roomWithHelp
 	}
 	var items []ChunkRef
@@ -364,6 +372,13 @@ const (
 	LinksSkip
 )
 
+func checkLinks(links Links) error {
+	if links != LinksRefuse && links != LinksSkip {
+		return invalid("an unknown Links option")
+	}
+	return nil
+}
+
 // BuildOptions says how a tree is built from disk. The zero value hashes with
 // SHA-256, chunks by content, on every core, and refuses links.
 type BuildOptions struct {
@@ -405,6 +420,12 @@ func Build(store Store, path string, options BuildOptions) (Root, error) {
 func BuildWith(store Store, path string, options BuildOptions, entryExtra EntryExtra) (Root, error) {
 	alg, err := resolveHashAlg(options.Hash)
 	if err != nil {
+		return Root{}, err
+	}
+	if err := checkLinks(options.Links); err != nil {
+		return Root{}, err
+	}
+	if err := options.Chunking.check(); err != nil {
 		return Root{}, err
 	}
 	extra := options.Extra
@@ -633,12 +654,16 @@ func (w *walker) read(folder *held, index, depth int) ([]folderBelow, error) {
 			files = append(files, batchFile{index: w.files, name: name})
 			w.files++
 		default:
-			if w.links == LinksRefuse {
+			switch w.links {
+			case LinksRefuse:
 				what := "a special file"
 				if entry.found == foundLink {
 					what = "a link"
 				}
 				return nil, unsupported(pathWithin(folder.path, name), what)
+			case LinksSkip:
+			default:
+				return nil, invalid("an unknown Links option")
 			}
 		}
 	}

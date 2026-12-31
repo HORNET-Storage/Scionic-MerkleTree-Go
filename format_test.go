@@ -2,6 +2,7 @@ package scionic
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -547,20 +548,31 @@ func TestARecordIsReadStrictly(t *testing.T) {
 	// A record whose top has no valid algorithm is refused.
 	_, err := NewRecord(Target{Kind: KindFile, Size: 0}, Totals{}, FastCDCV1, ExtraData{})
 	refuses(t, "a record with zero hash algorithm", err)
+	// B-03: NewRecord refuses an invalid fixed chunk size.
+	_, err = NewRecord(smallFile(t, 1), Totals{Chunks: 1, ChunkBytes: 2, ListBytes: 36}, Chunking{fixed: MaxChunkBytes + 1}, ExtraData{})
+	refuses(t, "a record with invalid fixed chunk size", err)
 }
 
 func TestAWayOfChunkingHasOneSpellingAndHoldsChunksToItsLengths(t *testing.T) {
 	fixed := func(size uint32) Chunking { return must[Chunking](t)(FixedChunking(size)) }
-	if FastCDCV1.Tag() != "fastcdc-v1" || fixed(16).Tag() != "fixed-16" || (Chunking{}) != FastCDCV1 {
+	if FastCDCV1.Tag() != "fastcdc-v1" || FastCDC256kV1.Tag() != "fastcdc-256k-v1" || fixed(16).Tag() != "fixed-16" ||
+		(Chunking{}) != FastCDCV1 || FastCDCV1Chunking() != FastCDCV1 || FastCDC256kV1Chunking() != FastCDC256kV1 {
 		t.Fatal("a way of chunking is spelled another way")
 	}
-	for _, chunking := range []Chunking{FastCDCV1, fixed(1), fixed(16), fixed(MaxChunkBytes)} {
+	if !FastCDCV1.IsContentDefined() || !FastCDC256kV1.IsContentDefined() || fixed(16).IsContentDefined() {
+		t.Fatal("IsContentDefined is wrong")
+	}
+	if FastCDCV1.MaxChunkBytes() != FastCDCMaxSize || FastCDC256kV1.MaxChunkBytes() != FastCDC256kMaxSize || fixed(16).MaxChunkBytes() != 16 {
+		t.Fatal("MaxChunkBytes is wrong")
+	}
+	for _, chunking := range []Chunking{FastCDCV1, FastCDC256kV1, fixed(1), fixed(16), fixed(MaxChunkBytes)} {
 		if read, err := ChunkingFromTag([]byte(chunking.Tag())); err != nil || read != chunking {
 			t.Fatalf("%s does not read back: %v", chunking.Tag(), err)
 		}
 	}
 	for _, tag := range []string{
-		"", "fastcdc-v2", "FASTCDC-V1", "fastcdc-v1 ", " fastcdc-v1", "fixed-", "fixed-0", "fixed-016", "fixed-+16", "fixed--16",
+		"", "fastcdc-v2", "FASTCDC-V1", "FASTCDC-256K-V1", "fastcdc-256k-v2", "fastcdc-v1 ", " fastcdc-v1",
+		"fastcdc-256k-v1 ", " fastcdc-256k-v1", "fixed-", "fixed-0", "fixed-016", "fixed-+16", "fixed--16",
 		"fixed-16 ", "fixed-2m", "fixed-1e3", "fixed-8388609", "fixed-99999999", "fixed-4294967297", "fixed-18446744073709551617", "Fixed-16",
 	} {
 		if _, err := ChunkingFromTag([]byte(tag)); err == nil {
@@ -579,7 +591,11 @@ func TestAWayOfChunkingHasOneSpellingAndHoldsChunksToItsLengths(t *testing.T) {
 	if _, isFixed := FastCDCV1.Fixed(); isFixed {
 		t.Fatal("chunking by content has a fixed size")
 	}
+	if _, isFixed := FastCDC256kV1.Fixed(); isFixed {
+		t.Fatal("fastcdc-256k-v1 has a fixed size")
+	}
 	const least, most = FastCDCMinSize, FastCDCMaxSize
+	const least256k, most256k = FastCDC256kMinSize, FastCDC256kMaxSize
 	for _, check := range []struct {
 		chunking Chunking
 		length   uint32
@@ -598,6 +614,17 @@ func TestAWayOfChunkingHasOneSpellingAndHoldsChunksToItsLengths(t *testing.T) {
 		{FastCDCV1, most, true, true},
 		{FastCDCV1, most + 1, true, false},
 		{FastCDCV1, 0, true, false},
+		{FastCDC256kV1, least256k + 1, false, true},
+		{FastCDC256kV1, most256k, false, true},
+		{FastCDC256kV1, least256k, false, false},
+		{FastCDC256kV1, 1, false, false},
+		{FastCDC256kV1, most256k + 1, false, false},
+		{FastCDC256kV1, 0, false, false},
+		{FastCDC256kV1, 1, true, true},
+		{FastCDC256kV1, least256k, true, true},
+		{FastCDC256kV1, most256k, true, true},
+		{FastCDC256kV1, most256k + 1, true, false},
+		{FastCDC256kV1, 0, true, false},
 		{fixed(16), 16, false, true},
 		{fixed(16), 15, false, false},
 		{fixed(16), 17, false, false},
@@ -1040,5 +1067,129 @@ func TestAnEmptyFolderShowsThatItHoldsNoName(t *testing.T) {
 	}
 	if _, err := EmptyFolderBranch(HashAlg(0x13)); err == nil {
 		t.Fatal("EmptyFolderBranch accepted unsupported algorithm")
+	}
+}
+
+func TestReservedScionicExtraPrefixRefusedByBuildersAndAcceptedByReaders(t *testing.T) {
+	// D3: builders refuse scionic.*, readers preserve unknown scionic.* keys.
+	if ReservedExtraPrefix != "scionic." {
+		t.Fatalf("ReservedExtraPrefix = %q", ReservedExtraPrefix)
+	}
+	var extra ExtraData
+	if _, err := extra.WithText("scionic.future", "1"); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("WithText scionic.future = %v, want ErrInvalidData", err)
+	}
+	if _, err := extra.With("scionic.", []byte("")); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("With scionic. = %v, want ErrInvalidData", err)
+	}
+	if ok, err := extra.WithText("scionic", "ok"); err != nil || ok.Len() != 1 {
+		t.Fatalf("WithText scionic = %v, %v", ok, err)
+	}
+
+	// Decoding bytes carrying an unknown scionic.* key succeeds and preserves it.
+	name := []byte("scionic.future")
+	raw := joined([]byte{0, 1}, be16(len(name)), name, []byte{0, 1, '1'})
+	r := reader{bytes: raw, what: "extra data"}
+	decoded, err := decodeExtraData(&r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decoded.Text("scionic.future"); !ok || got != "1" {
+		t.Fatalf("decoded scionic.future = %q, %v", got, ok)
+	}
+}
+
+func TestChunkingAndJSONMarshalingRules(t *testing.T) {
+	// Chunking TextMarshaler / TextUnmarshaler and JSON roundtrip.
+	for _, chunking := range []Chunking{FastCDCV1, FastCDC256kV1, must[Chunking](t)(FixedChunking(16))} {
+		raw, err := json.Marshal(chunking)
+		if err != nil || string(raw) != `"`+chunking.Tag()+`"` {
+			t.Fatalf("json.Marshal(%v) = %s (%v)", chunking, raw, err)
+		}
+		var back Chunking
+		if err := json.Unmarshal(raw, &back); err != nil || back != chunking {
+			t.Fatalf("json.Unmarshal(%s) = %v (%v)", raw, back, err)
+		}
+	}
+	if _, err := (Chunking{fixed: MaxChunkBytes + 1}).MarshalText(); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("invalid Chunking.MarshalText() = %v", err)
+	}
+	var badChunking Chunking
+	if err := json.Unmarshal([]byte(`"fixed-0"`), &badChunking); err == nil {
+		t.Fatal("json.Unmarshal fixed-0 succeeded")
+	}
+
+	// D6: private-field compound structs must explicitly fail JSON marshal/unmarshal
+	// instead of silently emitting or accepting "{}".
+	file := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{chunkOf(1, 5)}))
+	fileBranch := must[*FileBranch](t)(file.Open(0, 1))
+	entry := plainEntry(t, "a", file.Target())
+	folder := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{entry}))
+	folderBranch := must[*FolderBranch](t)(folder.Open(0, 1))
+	record := must[*Record](t)(NewRecord(folder.Target(), Totals{Chunks: 1, ChunkBytes: 5, ListBytes: 36 + folder.EncodedLen()}, FastCDCV1, ExtraData{}))
+	extra := must[ExtraData](t)(ExtraData{}.WithText("k", "v"))
+
+	for name, val := range map[string]any{
+		"ExtraData":     extra,
+		"*ExtraData":    &extra,
+		"Entry":         entry,
+		"*Entry":        &entry,
+		"FileList":      *file,
+		"*FileList":     file,
+		"FileBranch":    *fileBranch,
+		"*FileBranch":   fileBranch,
+		"FolderList":    *folder,
+		"*FolderList":   folder,
+		"FolderBranch":  *folderBranch,
+		"*FolderBranch": folderBranch,
+		"Record":        *record,
+		"*Record":       record,
+	} {
+		if raw, err := json.Marshal(val); err == nil {
+			t.Errorf("json.Marshal(%s) succeeded with %s, want error", name, raw)
+		}
+	}
+	for name, dst := range map[string]any{
+		"ExtraData":    &ExtraData{},
+		"Entry":        &Entry{},
+		"FileList":     &FileList{},
+		"FileBranch":   &FileBranch{},
+		"FolderList":   &FolderList{},
+		"FolderBranch": &FolderBranch{},
+		"Record":       &Record{},
+	} {
+		if err := json.Unmarshal([]byte(`{}`), dst); err == nil {
+			t.Errorf("json.Unmarshal({}, %s) succeeded, want error", name)
+		}
+	}
+}
+
+func TestMutatingExportedFastCDCV1DoesNotAffectInternalParsing(t *testing.T) {
+	// B-03: internal code must construct Chunking values directly instead of reading mutable exported vars.
+	saved := FastCDCV1
+	saved256k := FastCDC256kV1
+	defer func() {
+		FastCDCV1 = saved
+		FastCDC256kV1 = saved256k
+	}()
+	FastCDCV1 = must[Chunking](t)(FixedChunking(16))
+	FastCDC256kV1 = must[Chunking](t)(FixedChunking(32))
+
+	parsed, err := ChunkingFromTag([]byte(ChunkingFastCDCV1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isFixed := parsed.Fixed(); isFixed || parsed.Tag() != ChunkingFastCDCV1 {
+		t.Fatalf("ChunkingFromTag(fastcdc-v1) returned %v after FastCDCV1 mutation", parsed)
+	}
+	parsed256k, err := ChunkingFromTag([]byte(ChunkingFastCDC256kV1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isFixed := parsed256k.Fixed(); isFixed || parsed256k.Tag() != ChunkingFastCDC256kV1 {
+		t.Fatalf("ChunkingFromTag(fastcdc-256k-v1) returned %v after FastCDC256kV1 mutation", parsed256k)
 	}
 }

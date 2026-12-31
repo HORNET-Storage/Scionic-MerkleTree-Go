@@ -77,7 +77,7 @@ func TestAWriterThatFailsIsToldAsItFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The same for one who reads from a peer and keeps nothing.
-	remote := must[*Remote](t)(OpenRemote(newTestPeer(store), root))
+	remote := must[*Remote](t)(openRemoteFixed(newTestPeer(store), root))
 	if err := remote.Read(model, 0, 1000, &brokenWriter{left: 500}); !errors.Is(err, ErrStream) || !errors.Is(err, errBrokenWriter) {
 		t.Fatal(err)
 	}

@@ -253,7 +253,7 @@ func loadRecord(store Store, root Root) (*Record, error) {
 		return nil, err
 	}
 	if record.Alg() != root.Alg() {
-		return nil, corrupt("a stored record", root.Hash())
+		return nil, invalid("a record uses another hash algorithm than its root")
 	}
 	return record, nil
 }

@@ -11,7 +11,7 @@ const (
 	kindIO errorKind = iota + 1
 	kindStream
 	kindInvalidData
-	kindInvalidBase32
+	kindInvalidBech32
 	kindInvalidHex
 	kindInvalidRoot
 	kindInvalidName
@@ -74,8 +74,8 @@ var (
 	ErrStream = &Error{kind: kindStream}
 	// ErrInvalidData: bytes that are not a well-formed thing of the format.
 	ErrInvalidData = &Error{kind: kindInvalidData}
-	// ErrInvalidBase32: text that is not lowercase base32.
-	ErrInvalidBase32 = &Error{kind: kindInvalidBase32}
+	// ErrInvalidBech32: text that is not canonical lowercase Bech32.
+	ErrInvalidBech32 = &Error{kind: kindInvalidBech32}
 	// ErrInvalidHex: text that is not lowercase hex of the right length.
 	ErrInvalidHex = &Error{kind: kindInvalidHex}
 	// ErrInvalidRoot: text that is not a root.
@@ -130,8 +130,8 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("failed to %s: %v", e.Operation, e.Err)
 	case kindInvalidData:
 		return "malformed: " + e.Detail
-	case kindInvalidBase32:
-		return "not lowercase base32"
+	case kindInvalidBech32:
+		return "not canonical lowercase Bech32"
 	case kindInvalidHex:
 		return "not lowercase hex of the right length"
 	case kindInvalidRoot:
@@ -251,7 +251,7 @@ func first80(text string) string {
 	return firstN(text, 80)
 }
 
-// first120 cuts text to 120 characters, for an invalid root CID in an error.
-func first120(text string) string {
-	return firstN(text, 120)
+// first128 cuts text to 128 characters, for an invalid root in an error.
+func first128(text string) string {
+	return firstN(text, 128)
 }

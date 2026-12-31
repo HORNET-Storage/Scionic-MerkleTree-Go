@@ -20,7 +20,7 @@ import (
 // bytes: every root, record, list, chunk, branch, answer and exchange. And it
 // has to refuse every input that the manifest says must be refused.
 
-const vectorsManifestSHA256 = "bf1c07939e5ec379cb47693258e9575115ce0ee91726466e1a18408c5bba875f"
+const vectorsManifestSHA256 = "ac5760b7e4dc7f48f14709230684c1bc69d7b82b6905325b160e8016093bdbfb"
 
 type vectorsManifest struct {
 	Format     string           `json:"format"`
@@ -276,7 +276,7 @@ func (b builtVector) at(t *testing.T, path string) Target {
 
 func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Trees) < 11 {
+	if len(manifest.Trees) < 13 {
 		t.Fatal("the manifest lists too few trees")
 	}
 	for _, described := range manifest.Trees {
@@ -291,6 +291,11 @@ func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 		}
 		if got := built.root.String(); got != described.Root {
 			t.Fatalf("%s: the root is %s, and not %s", name, got, described.Root)
+		}
+		if rootBytes, err := built.root.Bytes(); err != nil {
+			t.Fatalf("%s: Bytes failed: %v", name, err)
+		} else if parsed, err := ParseRootBytes(rootBytes); err != nil || parsed != built.root {
+			t.Fatalf("%s: ParseRootBytes returned %v (%v)", name, parsed, err)
 		}
 		if got := built.root.Hash().Hex(); got != described.RootHash {
 			t.Fatalf("%s: the root's hash is %s", name, got)
@@ -328,8 +333,11 @@ func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 		}
 		var lists []vectorList
 		var chunks []vectorChunk
-		for rest := bundle.Bytes()[len(BundleMagic):]; len(rest) > 0; {
+		for rest := bundle.Bytes()[len(BundleMagic):]; len(rest) >= 4; {
 			length := binary.BigEndian.Uint32(rest)
+			if length == 0 {
+				break
+			}
 			frame := rest[4 : 4+length]
 			rest = rest[4+length:]
 			switch FrameKind(frame[0]) {
@@ -356,21 +364,49 @@ func TestEveryTreeOfTheSharedVectorsIsBuiltByteForByte(t *testing.T) {
 			t.Fatalf("%s: the chunks are not the manifest's", name)
 		}
 		// What is built passes the checks of a tree that is taken in.
-		if _, err := VerifyWith(built.store, built.root, VerifyOptions{Rechunk: true}); err != nil {
+		_, isFixed := record.Chunking().Fixed()
+		summary, err := VerifyWith(built.store, built.root, VerifyOptions{Rechunk: true, AllowFixedChunking: isFixed})
+		if err != nil {
 			t.Fatalf("%s: %v", name, err)
+		}
+		// The indexed bundle also opens directly as a read-only BundleStore.
+		bundleStore, err := NewBundleStore(bytes.NewReader(bundle.Bytes()))
+		if err != nil {
+			t.Fatalf("%s: NewBundleStore failed: %v", name, err)
+		}
+		if bundleStore.Root() != built.root || bundleStore.Alg() != alg {
+			t.Fatalf("%s: BundleStore root/alg mismatch: %v %v", name, bundleStore.Root(), bundleStore.Alg())
+		}
+		wantEntries := 1 + summary.Folders + summary.Files + summary.Record.Totals().Chunks
+		if bundleStore.EntryCount() != wantEntries {
+			t.Fatalf("%s: BundleStore entries = %d, want %d", name, bundleStore.EntryCount(), wantEntries)
+		}
+		if _, err := VerifyWith(bundleStore, built.root, VerifyOptions{Rechunk: true, AllowFixedChunking: isFixed}); err != nil {
+			t.Fatalf("%s: VerifyWith(BundleStore) failed: %v", name, err)
 		}
 		// A file's bytes that come as a stream give the same tree.
 		if streamed := buildVector(t, described, true); streamed.root != built.root || !sameStores(streamed.store, built.store) {
 			t.Fatalf("%s: built from streams, the tree is another one", name)
 		}
 		// The bundle is taken in, and so is the tree from a holder of it.
+		// fastcdc-v1 trees are tested through the default entry points; fixed-<n>
+		// test fixtures opt in explicitly.
 		imported := NewMemoryStore()
-		if _, err := Import(imported, built.root, bytes.NewReader(bundle.Bytes())); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
 		fetched := NewMemoryStore()
-		if _, err := Fetch(fetched, built.root, NewResponder(built.store)); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if isFixed {
+			if _, err := ImportWith(imported, built.root, bytes.NewReader(bundle.Bytes()), fixedIntakeOptions()); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if _, err := FetchWith(fetched, built.root, NewResponder(built.store), fixedIntakeOptions()); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		} else {
+			if _, err := Import(imported, built.root, bytes.NewReader(bundle.Bytes())); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if _, err := Fetch(fetched, built.root, NewResponder(built.store)); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 		}
 		if !sameStores(imported, built.store) || !sameStores(fetched, built.store) {
 			t.Fatalf("%s: a tree that was taken in is not the tree that was built", name)
@@ -531,20 +567,28 @@ func TestEveryNameOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 
 func TestEveryRequestOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Answers) < 16 {
+	if len(manifest.Answers) < 23 {
 		t.Fatal("the manifest lists too few answers")
 	}
 	kinds := map[RequestKind]bool{}
+	unknownCount := 0
 	for _, asked := range manifest.Answers {
 		sample := sampleOf(t, manifest, asked.Tree)
 		request := mustHex(t, asked.Request)
-		decoded, err := DecodeRequest(request)
-		if err != nil || !bytes.Equal(decoded.Encode(), request) {
-			t.Fatalf("%s: the request does not read back (%v)", asked.What, err)
+		if len(request) > 0 && isKnownRequestTag(request[0]) {
+			decoded, err := DecodeRequest(request)
+			if err != nil || !bytes.Equal(decoded.Encode(), request) {
+				t.Fatalf("%s: the request does not read back (%v)", asked.What, err)
+			}
+			kinds[decoded.Kind] = true
+		} else {
+			if _, err := DecodeRequest(request); err == nil {
+				t.Fatalf("%s: unknown request tag was accepted by DecodeRequest", asked.What)
+			}
+			unknownCount++
 		}
-		kinds[decoded.Kind] = true
 		var frames []string
-		err = NewResponder(sample.store).Answer(request, func(frame []byte) error {
+		err := NewResponder(sample.store).Answer(request, func(frame []byte) error {
 			frames = append(frames, hex.EncodeToString(frame))
 			return nil
 		})
@@ -552,7 +596,7 @@ func TestEveryRequestOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 			t.Fatalf("%s: %v", asked.What, err)
 		}
 		if !slices.Equal(frames, asked.Frames) {
-			t.Fatalf("%s: the answer is %v", asked.What, frames)
+			t.Fatalf("%s: the answer is %v, want %v", asked.What, frames, asked.Frames)
 		}
 		for _, frame := range asked.Frames {
 			if _, err := DecodeFrame(mustHex(t, frame)); err != nil {
@@ -562,6 +606,9 @@ func TestEveryRequestOfTheSharedVectorsIsAnsweredByteForByte(t *testing.T) {
 	}
 	if len(kinds) != 10 {
 		t.Fatalf("the manifest asks %d kinds of request, and there are 10", len(kinds))
+	}
+	if unknownCount == 0 {
+		t.Fatal("the manifest has no unknown-tag request answer")
 	}
 }
 
@@ -634,7 +681,7 @@ func TestTheExchangeOfTheSharedVectorsIsTheSameOnAConnection(t *testing.T) {
 
 func TestEverythingTheSharedVectorsSayMustBeRefusedIsRefused(t *testing.T) {
 	manifest := readVectors(t)
-	if len(manifest.Refused) < 91 {
+	if len(manifest.Refused) < 110 {
 		t.Fatal("the manifest lists too few inputs that must be refused")
 	}
 	kinds := map[string]int{}

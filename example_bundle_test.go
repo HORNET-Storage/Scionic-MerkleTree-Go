@@ -41,8 +41,8 @@ func Example_bundlesAndChanges() {
 		fmt.Println(change.Kind, change.Path)
 	}
 
-	// The new release as one file: the record, then every list and every
-	// chunk once.
+	// The new release as one streaming + indexed-seekable file: frames first
+	// for zero-seek streaming verification, followed by a sorted lookup index.
 	bundle, err := os.Create("release-2.bundle")
 	if err != nil {
 		log.Fatal(err)
@@ -66,8 +66,17 @@ func Example_bundlesAndChanges() {
 		log.Fatal(err)
 	}
 	fmt.Println(summary.Files, "files arrived")
+
+	// Or open the bundle directly as a read-only random-access Store without unpacking.
+	archive, err := scionic.OpenBundleStore("release-2.bundle")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer archive.Close()
+	fmt.Println("archive root matches:", archive.Root() == newer)
 	// Output:
 	// added LICENSE
 	// changed README.md
 	// 3 files arrived
+	// archive root matches: true
 }

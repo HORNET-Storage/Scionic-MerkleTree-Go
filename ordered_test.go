@@ -99,3 +99,20 @@ func TestAnOrderedSetTakesPlacesInAnyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderedSeedsAreRandomizedPerInstance(t *testing.T) {
+	// F-04: each ordered instance must draw a fresh random seed rather than
+	// reusing a fixed constant that adversarial inputs could exploit.
+	seen := make(map[uint64]bool)
+	for range 16 {
+		var set ordered[int]
+		set.put(place{major: 1, minor: 1}, 1)
+		if set.random == 0 {
+			t.Fatal("ordered seed stayed zero")
+		}
+		seen[set.random] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected distinct random seeds across instances, got %d unique", len(seen))
+	}
+}

@@ -60,7 +60,7 @@ func TestOnWindowsANameIsReadAsTheFolderListsIt(t *testing.T) {
 			}
 		}
 		// Four files and three folders under the top, and nothing else.
-		if summary := must[*Summary](t)(Verify(store, root)); summary.Files != 7 || summary.Folders != 4 {
+		if summary := must[*Summary](t)(verifyFixed(store, root)); summary.Files != 7 || summary.Folders != 4 {
 			t.Fatalf("%d workers: %d files in %d folders", workers, summary.Files, summary.Folders)
 		}
 		// Windows cannot hold these names as they are, so here the tree is

@@ -72,7 +72,7 @@ func TestASmallTreeThatStandsForMoreFoldersThanADiskHoldsIsNotWritten(t *testing
 	}
 	root := must[Root](t)(builder.Finish(folder, ExtraData{}))
 	// To hold and to check, it is a tree like any other: 101 small lists.
-	if store.Count(StoredFolderList) != 101 || must[*Summary](t)(Verify(store, root)).Folders != 101 {
+	if store.Count(StoredFolderList) != 101 || must[*Summary](t)(verifyFixed(store, root)).Folders != 101 {
 		t.Fatal("the tree is not 101 small lists")
 	}
 	// Written out, it would be more folders than there are numbers for.
@@ -153,6 +153,16 @@ func TestEveryStretchOfAFileReadsBack(t *testing.T) {
 	if content := must[[]byte](t)(ReadFileBytes(store, file)); !bytes.Equal(content, data) {
 		t.Fatal("the file does not read back")
 	}
+	if content := must[[]byte](t)(ReadFileBytesWithin(store, file, 100)); !bytes.Equal(content, data) {
+		t.Fatal("ReadFileBytesWithin at exact size failed")
+	}
+	if _, err := ReadFileBytesWithin(store, file, 99); !limitExceededWith(err, 99, 100) {
+		t.Fatalf("ReadFileBytesWithin over limit = %v, want ErrLimitExceeded(99, 100)", err)
+	}
+	// F-24: refusing an oversized file must happen before touching the store.
+	if _, err := ReadFileBytesWithin(fallingOnGet{store}, Target{Kind: KindFile, Hash: file.Hash, Size: 100}, 99); !limitExceededWith(err, 99, 100) {
+		t.Fatalf("ReadFileBytesWithin read from store before checking limit: %v", err)
+	}
 	out.Reset()
 	if ReadRange(store, file, 0, 101, &out) == nil || ReadRange(store, file, 101, 0, &out) == nil || ReadRange(store, file, ^uint64(0), 2, &out) == nil || out.Len() != 0 {
 		t.Fatal("a stretch outside the file was read")
@@ -203,6 +213,12 @@ func TestAFileWithAChunkMissingGivesAnErrorAndNoBytes(t *testing.T) {
 	swapIn(store, StoredChunk, chunk.Hash, honest)
 	if content := must[[]byte](t)(ReadFileBytes(store, file)); !bytes.Equal(content, data) {
 		t.Fatal("the file does not read back")
+	}
+	if content := must[[]byte](t)(ReadFileBytesWithin(store, file, 100)); !bytes.Equal(content, data) {
+		t.Fatal("ReadFileBytesWithin at exact size failed")
+	}
+	if _, err := ReadFileBytesWithin(store, file, 99); !limitExceededWith(err, 99, 100) {
+		t.Fatalf("ReadFileBytesWithin over limit = %v", err)
 	}
 }
 

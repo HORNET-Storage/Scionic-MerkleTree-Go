@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -17,7 +18,7 @@ import (
 func TestEveryRequestSaysHowLongItsAnswerMayBe(t *testing.T) {
 	source, root := sampleTree(t)
 	peer := newTestPeer(source)
-	must[*Summary](t)(Fetch(NewMemoryStore(), root, peer))
+	must[*Summary](t)(fetchFixed(NewMemoryStore(), root, peer))
 	listBytes := int(must[*Record](t)(RecordOf(source, root)).Totals().ListBytes)
 	if len(peer.wire.requests) != len(peer.wire.limits) || len(peer.wire.requests) == 0 {
 		t.Fatal("a request went out without a limit")
@@ -27,8 +28,8 @@ func TestEveryRequestSaysHowLongItsAnswerMayBe(t *testing.T) {
 		asked := must[Request](t)(DecodeRequest(request))
 		switch asked.Kind {
 		case AskRecord:
-			if limit != MaxRecordBytes {
-				t.Fatalf("a record may be %d bytes long", limit)
+			if limit != asked.Hash.Alg().MaxRecordBytes() {
+				t.Fatalf("a record may be %d bytes long, want %d", limit, asked.Hash.Alg().MaxRecordBytes())
 			}
 		case AskFolder:
 			// A folder's list: no longer than the record leaves room for.
@@ -82,7 +83,7 @@ func TestAnAnswerThatIsTooLongIsRefusedByItsLength(t *testing.T) {
 		})
 		var out bytes.Buffer
 		err := func() error {
-			remote, err := OpenRemote(peer, root)
+			remote, err := openRemoteFixed(peer, root)
 			if err != nil {
 				return err
 			}
@@ -106,7 +107,7 @@ func TestAnAnswerThatIsTooLongIsRefusedByItsLength(t *testing.T) {
 	// branch of the list that holds the stretch, and chunks no longer than the
 	// branch says they are.
 	peer := newTestPeer(source)
-	remote := must[*Remote](t)(OpenRemote(peer, root))
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
 	if err := remote.Read(model, 100, 300, io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +116,8 @@ func TestAnAnswerThatIsTooLongIsRefusedByItsLength(t *testing.T) {
 	// ends counted: 24 bytes, 20 items, and 80 nodes of 40 bytes. A chunk
 	// may be 17 bytes long. And 63 chunks are 63 bits: 8 bytes, after the
 	// frame's first byte and the count.
-	if want := []int{MaxRecordBytes, 24 + 20*36 + 80*40, 17, 17}; !slices.Equal(peer.wire.limits, want) {
-		t.Fatalf("the limits were %v", peer.wire.limits)
+	if want := []int{HashAlgSHA256.MaxRecordBytes(), 24 + 20*36 + 80*40, 17, 17}; !slices.Equal(peer.wire.limits, want) {
+		t.Fatalf("the limits were %v, want %v", peer.wire.limits, want)
 	}
 }
 
@@ -181,7 +182,7 @@ func TestAnIntakeThatRefusedAPartOfItsTreeIsDone(t *testing.T) {
 	record, folder, right, wrong, whole := treeWithAChunkOfTwoLengths(t)
 	root := record.Root()
 	dest := NewMemoryStore()
-	intake := must[*Intake](t)(NewIntake(dest, root))
+	intake := must[*Intake](t)(intakeFixed(dest, root))
 	must[Accepted](t)(intake.Accept(record.Encode()))
 	// A frame that is refused at the door leaves the intake as it was.
 	if _, err := intake.Accept(ChunkFrame([]byte("nothing names this"))); !errors.Is(err, ErrNotWanted) {
@@ -218,7 +219,7 @@ func TestAnIntakeThatRefusedAPartOfItsTreeIsDone(t *testing.T) {
 		t.Fatal("a chunk was kept after the tree was found to be wrong")
 	}
 	// A new intake goes on from what the store holds, and finds the same.
-	again := must[*Intake](t)(NewIntake(dest, root))
+	again := must[*Intake](t)(intakeFixed(dest, root))
 	if again.Outstanding() != 2 {
 		t.Fatalf("%d things are outstanding, and it is one list and one chunk", again.Outstanding())
 	}
@@ -230,7 +231,7 @@ func TestAnIntakeThatRefusedAPartOfItsTreeIsDone(t *testing.T) {
 	}
 	// And so does one that is given the lists the other way round.
 	fresh := NewMemoryStore()
-	intake = must[*Intake](t)(NewIntake(fresh, root))
+	intake = must[*Intake](t)(intakeFixed(fresh, root))
 	must[Accepted](t)(intake.Accept(record.Encode()))
 	must[Accepted](t)(intake.Accept(FolderListFrame(folder.Encode())))
 	must[Accepted](t)(intake.Accept(FileListFrame(wrong.Encode())))
@@ -259,7 +260,7 @@ func TestATreeNeverTakesMoreRoomThanItsRecordSays(t *testing.T) {
 		forged := must[*Record](t)(NewRecord(record.Top(), totals, record.Chunking(), ExtraData{}))
 		source.Put(StoredRecord, forged.Root().Hash(), forged.Encode())
 		dest := NewMemoryStore()
-		if _, err := Fetch(dest, forged.Root(), newTestPeer(source)); !errors.Is(err, ErrTotalsMismatch) {
+		if _, err := fetchFixed(dest, forged.Root(), newTestPeer(source)); !errors.Is(err, ErrTotalsMismatch) {
 			t.Fatalf("%+v: %v", totals, err)
 		}
 		// The fetch stopped at the list that went over. That list is not
@@ -267,6 +268,97 @@ func TestATreeNeverTakesMoreRoomThanItsRecordSays(t *testing.T) {
 		lists := dest.Bytes(StoredFileList) + dest.Bytes(StoredFolderList)
 		if lists > totals.ListBytes || uint64(dest.Count(StoredChunk)) > totals.Chunks || dest.Bytes(StoredChunk) > totals.ChunkBytes {
 			t.Fatalf("%+v: more was kept than the record says the tree holds", totals)
+		}
+	}
+}
+
+type limitCapturePeer struct {
+	encoded []byte
+	limits  []struct {
+		tag   byte
+		limit int
+	}
+}
+
+func (p *limitCapturePeer) Ask(request []byte, limit int, onFrame func([]byte) error) error {
+	p.limits = append(p.limits, struct {
+		tag   byte
+		limit int
+	}{request[0], limit})
+	if request[0] == byte(AskRecord) {
+		return onFrame(p.encoded)
+	}
+	return onFrame(RefusedFrame(RefusalNotHeld))
+}
+
+func TestMostChunksAndRemoteHaveDoNotOverflowNearMaxUint64(t *testing.T) {
+	// B-01: fixed-1 with file size near math.MaxUint64 must clamp to MaxListItems
+	// rather than overflowing uint64 arithmetic.
+	fixed1 := must[Chunking](t)(FixedChunking(1))
+	if got := mostChunksIn(fixed1, math.MaxUint64-1); got != MaxListItems {
+		t.Fatalf("mostChunksIn(fixed-1, MaxUint64-1) = %d, want %d", got, MaxListItems)
+	}
+	if got := mostChunksIn(fixed1, math.MaxUint64); got != MaxListItems {
+		t.Fatalf("mostChunksIn(fixed-1, MaxUint64) = %d, want %d", got, MaxListItems)
+	}
+	top := Target{
+		Kind: KindFile,
+		Hash: HashOf(HashAlgSHA256, []byte("huge-fixed-1")),
+		Size: math.MaxUint64 - 2,
+	}
+	record := must[*Record](t)(NewRecord(
+		top,
+		Totals{Chunks: 1, ChunkBytes: 1, ListBytes: 36},
+		fixed1,
+		ExtraData{},
+	))
+	root := record.Root()
+	peer := &limitCapturePeer{encoded: record.Encode()}
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
+	if _, err := remote.Have(top); !errors.Is(err, ErrPeer) {
+		t.Fatalf("remote.Have = %v, want ErrPeer", err)
+	}
+	if err := remote.Read(top, 0, math.MaxUint64-2, io.Discard); !errors.Is(err, ErrPeer) {
+		t.Fatalf("remote.Read = %v, want ErrPeer", err)
+	}
+	if len(peer.limits) != 3 {
+		t.Fatalf("captured %d limits, want 3", len(peer.limits))
+	}
+	expectedHave := clampInt(9 + (MaxListItems >> 3))
+	if peer.limits[1].tag != byte(AskHave) || peer.limits[1].limit != expectedHave {
+		t.Fatalf("AskHave limit = (%#x, %d), want (%#x, %d)", peer.limits[1].tag, peer.limits[1].limit, byte(AskHave), expectedHave)
+	}
+	expectedFileBranch := fileBranchLimit(HashAlgSHA256, MaxListItems)
+	if peer.limits[2].tag != byte(AskFileBytes) || peer.limits[2].limit != expectedFileBranch {
+		t.Fatalf("AskFileBytes limit = (%#x, %d), want (%#x, %d)", peer.limits[2].tag, peer.limits[2].limit, byte(AskFileBytes), expectedFileBranch)
+	}
+}
+
+func TestRecordFrameLimitMatchesAlgorithm(t *testing.T) {
+	// F-15: Intake FrameLimit/AnswerLimit and OpenRemoteWith use root.Alg().MaxRecordBytes().
+	if HashAlgSHA256.MaxRecordBytes() != MaxRecordBytes-32 || HashAlgSHA3_512.MaxRecordBytes() != MaxRecordBytes {
+		t.Fatalf("MaxRecordBytes mismatch: sha256=%d sha3=%d max=%d", HashAlgSHA256.MaxRecordBytes(), HashAlgSHA3_512.MaxRecordBytes(), MaxRecordBytes)
+	}
+	dir := writeTree(t, sampleFiles())
+	for _, alg := range bothAlgs {
+		source := NewMemoryStore()
+		root := must[Root](t)(Build(source, dir, BuildOptions{Chunking: smallChunks(t), Hash: alg}))
+		intake := must[*Intake](t)(intakeFixed(NewMemoryStore(), root))
+		if got := intake.FrameLimit(); got != alg.MaxRecordBytes() {
+			t.Fatalf("%s FrameLimit = %d, want %d", alg, got, alg.MaxRecordBytes())
+		}
+		if got := intake.AnswerLimit(RequestRecord(root)); got != alg.MaxRecordBytes() {
+			t.Fatalf("%s AnswerLimit(AskRecord) = %d, want %d", alg, got, alg.MaxRecordBytes())
+		}
+		peer := newTestPeer(source)
+		must[*Summary](t)(fetchFixed(NewMemoryStore(), root, peer))
+		if peer.wire.limits[0] != alg.MaxRecordBytes() {
+			t.Fatalf("%s Fetch AskRecord limit = %d, want %d", alg, peer.wire.limits[0], alg.MaxRecordBytes())
+		}
+		remotePeer := newTestPeer(source)
+		must[*Remote](t)(openRemoteFixed(remotePeer, root))
+		if remotePeer.wire.limits[0] != alg.MaxRecordBytes() {
+			t.Fatalf("%s OpenRemote AskRecord limit = %d, want %d", alg, remotePeer.wire.limits[0], alg.MaxRecordBytes())
 		}
 	}
 }

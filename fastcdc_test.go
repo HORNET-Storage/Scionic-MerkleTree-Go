@@ -33,7 +33,10 @@ func TestTheGearTableIsTheFrozenOne(t *testing.T) {
 
 func TestTheConstantsAreFrozen(t *testing.T) {
 	if FastCDCMinSize != 512*1024 || FastCDCTargetSize != 2048*1024 || FastCDCMaxSize != 8192*1024 {
-		t.Fatal("a size changed")
+		t.Fatal("a fastcdc-v1 size changed")
+	}
+	if FastCDC256kMinSize != 64*1024 || FastCDC256kTargetSize != 256*1024 || FastCDC256kMaxSize != 2048*1024 {
+		t.Fatal("a fastcdc-256k-v1 size changed")
 	}
 	allOnes := ^uint64(0)
 	if FastCDCStrictMask != allOnes<<41 || bits.OnesCount64(FastCDCStrictMask) != 23 {
@@ -44,6 +47,15 @@ func TestTheConstantsAreFrozen(t *testing.T) {
 	}
 	if FastCDCStrictMask&FastCDCLooseMask != FastCDCLooseMask {
 		t.Fatal("the loose mask must be a subset of the strict mask")
+	}
+	if FastCDC256kStrictMask != allOnes<<44 || bits.OnesCount64(FastCDC256kStrictMask) != 20 {
+		t.Fatal("the 256k strict mask must be the top 20 bits")
+	}
+	if FastCDC256kLooseMask != allOnes<<48 || bits.OnesCount64(FastCDC256kLooseMask) != 16 {
+		t.Fatal("the 256k loose mask must be the top 16 bits")
+	}
+	if FastCDC256kStrictMask&FastCDC256kLooseMask != FastCDC256kLooseMask {
+		t.Fatal("the 256k loose mask must be a subset of the 256k strict mask")
 	}
 	if FastCDCGearSeedPrefix != "scionic-fastcdc-v1:gear:" {
 		t.Fatal("the seed changed")
@@ -111,7 +123,7 @@ func TestChunkingAStreamIsChunkingTheWholeOfIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var chunker streamChunker
-	for _, chunking := range []Chunking{FastCDCV1, fixed} {
+	for _, chunking := range []Chunking{FastCDCV1, FastCDC256kV1, fixed} {
 		for _, length := range lengths {
 			data := corpus[:length]
 			expected := chunking.Cut(data)
@@ -176,6 +188,40 @@ func TestTheFastBoundaryIsThePlainOne(t *testing.T) {
 	}
 	if strict == 0 || loose == 0 {
 		t.Fatal("no cuts under both masks")
+	}
+	// Same fast-vs-plain check for fastcdc-256k-v1.
+	strict256k, loose256k := 0, 0
+	steps256k := map[int]bool{}
+	check256k := func(data []byte) {
+		t.Helper()
+		cut := fastcdc256kBoundary(data)
+		if plain := fastcdc256kBoundaryPlain(data); cut != plain {
+			t.Fatalf("256k length %d: cut at %d, and the rule says %d", len(data), cut, plain)
+		}
+		if cut > FastCDC256kMinSize && cut < min(len(data), FastCDC256kMaxSize) {
+			steps256k[(cut-FastCDC256kMinSize)%4] = true
+			if cut <= FastCDC256kTargetSize {
+				strict256k++
+			} else {
+				loose256k++
+			}
+		}
+	}
+	for start := 0; start < len(corpus)-FastCDC256kMaxSize; start += 131_071 {
+		check256k(corpus[start:])
+	}
+	for _, edge := range []int{FastCDC256kMinSize, FastCDC256kTargetSize, FastCDC256kMaxSize} {
+		for length := edge - 5; length <= edge+9; length++ {
+			check256k(corpus[1_000_003 : 1_000_003+length])
+		}
+	}
+	check256k(zeros[:FastCDC256kMaxSize+7])
+	check256k(zeros[:FastCDC256kTargetSize+2])
+	if len(steps256k) != 4 {
+		t.Fatal("256k: no cut at every place within a step of four")
+	}
+	if strict256k == 0 || loose256k == 0 {
+		t.Fatal("256k: no cuts under both masks")
 	}
 }
 
@@ -283,7 +329,10 @@ func TestChunkingAtAFixedSize(t *testing.T) {
 // that look valid and never share a chunk with anyone. These vectors are
 // where that shows.
 
-const fastcdcManifestSHA256 = "7624a7eb87315adc6920aac0cec2155ed7e28b3271396c6ad242312ee6b1abc5"
+const (
+	fastcdcManifestSHA256     = "7624a7eb87315adc6920aac0cec2155ed7e28b3271396c6ad242312ee6b1abc5"
+	fastcdc256kManifestSHA256 = "c86253aa89898f3a80d27c0fc20761f625c8c9256dc545b643ef7106402e295a"
+)
 
 type fastcdcManifest struct {
 	Spec  string        `json:"spec"`
@@ -306,15 +355,15 @@ type fastcdcCase struct {
 	Reused      []bool   `json:"reused"`
 }
 
-func readFastcdcManifest(t *testing.T) fastcdcManifest {
+func readFastcdcManifest(t *testing.T, dir, expectedSpec, expectedSHA256 string) fastcdcManifest {
 	t.Helper()
 	var manifest fastcdcManifest
-	readManifest(t, &manifest, fastcdcManifestSHA256, "fastcdc-vectors", "manifest.json")
-	if manifest.Spec != "fastcdc-v1" {
-		t.Fatalf("the manifest is for %q", manifest.Spec)
+	readManifest(t, &manifest, expectedSHA256, dir, "manifest.json")
+	if manifest.Spec != expectedSpec {
+		t.Fatalf("%s: the manifest is for %q, want %q", dir, manifest.Spec, expectedSpec)
 	}
 	if len(manifest.Cases) < 11 {
-		t.Fatal("the manifest lists too few cases")
+		t.Fatalf("%s: the manifest lists too few cases", dir)
 	}
 	return manifest
 }
@@ -348,19 +397,20 @@ func (m fastcdcManifest) input(t *testing.T, name string) []byte {
 	return nil
 }
 
-func TestEveryCaseIsChunkedWhereTheManifestSays(t *testing.T) {
-	manifest := readFastcdcManifest(t)
+func checkFastCDCManifestCases(t *testing.T, dir, expectedSpec, expectedSHA256 string, chunking Chunking) {
+	t.Helper()
+	manifest := readFastcdcManifest(t, dir, expectedSpec, expectedSHA256)
 	for _, entry := range manifest.Cases {
 		data := manifest.input(t, entry.Name)
 		if len(data) != entry.Length {
-			t.Fatalf("%s: the input holds %d bytes", entry.Name, len(data))
+			t.Fatalf("%s/%s: the input holds %d bytes", dir, entry.Name, len(data))
 		}
 		// Cut in memory.
 		var ends []int
 		var hashes []string
 		var items []ChunkRef
 		end := 0
-		for _, chunk := range FastCDCV1.Cut(data) {
+		for _, chunk := range chunking.Cut(data) {
 			end += len(chunk)
 			ends = append(ends, end)
 			hashes = append(hashes, SHA256(chunk).Hex())
@@ -371,33 +421,40 @@ func TestEveryCaseIsChunkedWhereTheManifestSays(t *testing.T) {
 			items = append(items, item)
 		}
 		if !slices.Equal(ends, entry.Boundaries) {
-			t.Fatalf("%s: the chunks end at %v, and not at %v", entry.Name, ends, entry.Boundaries)
+			t.Fatalf("%s/%s: the chunks end at %v, and not at %v", dir, entry.Name, ends, entry.Boundaries)
 		}
 		if !slices.Equal(hashes, entry.ChunkSHA256) {
-			t.Fatalf("%s: the chunks' hashes", entry.Name)
+			t.Fatalf("%s/%s: the chunks' hashes", dir, entry.Name)
 		}
 		// And so the file has the hash that the manifest gives it.
 		list, err := NewFileList(HashAlgSHA256, items)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := list.CheckChunking(FastCDCV1); err != nil {
-			t.Fatalf("%s: %v", entry.Name, err)
+		if err := list.CheckChunking(chunking); err != nil {
+			t.Fatalf("%s/%s: %v", dir, entry.Name, err)
 		}
 		if list.Size() != uint64(len(data)) {
-			t.Fatalf("%s: the file's size", entry.Name)
+			t.Fatalf("%s/%s: the file's size", dir, entry.Name)
 		}
 		if got := list.Hash().Hex(); got != entry.FileHash {
-			t.Fatalf("%s: the file's hash is %s, and not %s", entry.Name, got, entry.FileHash)
+			t.Fatalf("%s/%s: the file's hash is %s, and not %s", dir, entry.Name, got, entry.FileHash)
+		}
+		// Cut as a stream by the builder: same file hash and chunk list.
+		store := NewMemoryStore()
+		file, err := NewBuilder(store, chunking).File(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s/%s: stream build failed: %v", dir, entry.Name, err)
+		}
+		if file.Hash != list.Hash() || file.Size != list.Size() {
+			t.Fatalf("%s/%s: stream file target mismatch", dir, entry.Name)
 		}
 	}
 }
 
-// A case that edits another one must share with it exactly the chunks the
-// manifest says it shares. What the base has is worked out here by chunking
-// the base again, and not taken from the manifest.
-func TestAnEditChangesOnlyTheChunksAroundIt(t *testing.T) {
-	manifest := readFastcdcManifest(t)
+func checkFastCDCManifestEdits(t *testing.T, dir, expectedSpec, expectedSHA256 string, chunking Chunking) {
+	t.Helper()
+	manifest := readFastcdcManifest(t, dir, expectedSpec, expectedSHA256)
 	edits := 0
 	for _, entry := range manifest.Cases {
 		if entry.Kind != "edit" {
@@ -405,12 +462,12 @@ func TestAnEditChangesOnlyTheChunksAroundIt(t *testing.T) {
 		}
 		edits++
 		inBase := map[Hash]bool{}
-		for _, chunk := range FastCDCV1.Cut(manifest.input(t, entry.Base)) {
+		for _, chunk := range chunking.Cut(manifest.input(t, entry.Base)) {
 			inBase[SHA256(chunk)] = true
 		}
 		var shared []bool
 		fresh := 0
-		for _, chunk := range FastCDCV1.Cut(manifest.input(t, entry.Name)) {
+		for _, chunk := range chunking.Cut(manifest.input(t, entry.Name)) {
 			isShared := inBase[SHA256(chunk)]
 			shared = append(shared, isShared)
 			if !isShared {
@@ -418,15 +475,28 @@ func TestAnEditChangesOnlyTheChunksAroundIt(t *testing.T) {
 			}
 		}
 		if !slices.Equal(shared, entry.Reused) {
-			t.Fatalf("%s: which chunks are shared with the base: %v, and not %v", entry.Name, shared, entry.Reused)
+			t.Fatalf("%s/%s: which chunks are shared with the base: %v, and not %v", dir, entry.Name, shared, entry.Reused)
 		}
 		if fresh < 1 || fresh > 4 {
-			t.Fatalf("%s: %d new chunks", entry.Name, fresh)
+			t.Fatalf("%s/%s: %d new chunks", dir, entry.Name, fresh)
 		}
 	}
 	if edits < 4 {
-		t.Fatal("the manifest lists too few edits")
+		t.Fatalf("%s: the manifest lists too few edits", dir)
 	}
+}
+
+func TestEveryCaseIsChunkedWhereTheManifestSays(t *testing.T) {
+	checkFastCDCManifestCases(t, "fastcdc-vectors", ChunkingFastCDCV1, fastcdcManifestSHA256, FastCDCV1)
+	checkFastCDCManifestCases(t, "fastcdc-256k-vectors", ChunkingFastCDC256kV1, fastcdc256kManifestSHA256, FastCDC256kV1)
+}
+
+// A case that edits another one must share with it exactly the chunks the
+// manifest says it shares. What the base has is worked out here by chunking
+// the base again, and not taken from the manifest.
+func TestAnEditChangesOnlyTheChunksAroundIt(t *testing.T) {
+	checkFastCDCManifestEdits(t, "fastcdc-vectors", ChunkingFastCDCV1, fastcdcManifestSHA256, FastCDCV1)
+	checkFastCDCManifestEdits(t, "fastcdc-256k-vectors", ChunkingFastCDC256kV1, fastcdc256kManifestSHA256, FastCDC256kV1)
 }
 
 func BenchmarkChunking(b *testing.B) {

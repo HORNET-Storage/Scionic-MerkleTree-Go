@@ -34,7 +34,7 @@ func TestAFileNeverComesBackShort(t *testing.T) {
 	if err := ReadFile(dest, model, &out); !errors.Is(err, ErrMissing) || out.Len() != 0 {
 		t.Fatalf("%d bytes came back, and it has to be an error, never a shorter file (%v)", out.Len(), err)
 	}
-	if _, err := Verify(dest, root); err == nil {
+	if _, err := verifyFixed(dest, root); err == nil {
 		t.Fatal("a tree with a chunk missing counts as whole")
 	}
 	// The last chunk, one byte short.
@@ -64,7 +64,7 @@ func TestAFileNeverComesBackShort(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer := tamperingPeer(source, answering(AskFileBytes, oracleFileBranchFrame(shorter, 0, 62)))
-	remote := must[*Remote](t)(OpenRemote(peer, root))
+	remote := must[*Remote](t)(openRemoteFixed(peer, root))
 	out.Reset()
 	if err := remote.Read(model, 0, 1000, &out); err == nil || out.Len() != 0 {
 		t.Fatalf("%d bytes of a shorter file were handed out (%v)", out.Len(), err)
@@ -79,7 +79,7 @@ func TestAFileNeverComesBackShort(t *testing.T) {
 		sent += keep
 		return frames[:keep]
 	})
-	remote = must[*Remote](t)(OpenRemote(peer, root))
+	remote = must[*Remote](t)(openRemoteFixed(peer, root))
 	out.Reset()
 	if err := remote.Read(model, 0, 1000, &out); !errors.Is(err, ErrPeer) {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestOneNameHasOnePlaceInAFolder(t *testing.T) {
 		root := RootOfRecord(HashAlgSHA256, record)
 		// Whole, the list is refused as soon as it is read.
 		dest := NewMemoryStore()
-		intake := must[*Intake](t)(NewIntake(dest, root))
+		intake := must[*Intake](t)(intakeFixed(dest, root))
 		if _, err := intake.Accept(record); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestOneNameHasOnePlaceInAFolder(t *testing.T) {
 					}
 					return [][]byte{oracleFolderBranchFrame(entries, shown, shown+1)}
 				})
-				remote := must[*Remote](t)(OpenRemote(peer, root))
+				remote := must[*Remote](t)(openRemoteFixed(peer, root))
 				if _, _, err := remote.Entry(folder, name); err == nil {
 					accepted = append(accepted, shown)
 				}
@@ -242,7 +242,7 @@ func TestATreeThatHoldsMoreThanItsRecordSaysIsStopped(t *testing.T) {
 		forgedRoot := forged.Root()
 		source.Put(StoredRecord, forgedRoot.Hash(), forged.Encode())
 		dest := NewMemoryStore()
-		_, err := Fetch(dest, forgedRoot, newTestPeer(source))
+		_, err := fetchFixed(dest, forgedRoot, newTestPeer(source))
 		var told *Error
 		if !errors.Is(err, ErrTotalsMismatch) || !errors.As(err, &told) || told.What != wrong.field {
 			t.Fatalf("%+v: %v", wrong.totals, err)
@@ -260,7 +260,7 @@ func TestATreeThatIsTooDeepIsRefusedHoweverItArrives(t *testing.T) {
 		inner = must[Target](t)(builder.Folder([]Entry{plainEntry(t, "d", inner)}))
 	}
 	deepestAllowed := must[Root](t)(builder.Finish(inner, ExtraData{}))
-	totals := must[*Summary](t)(Verify(source, deepestAllowed)).Record.Totals()
+	totals := must[*Summary](t)(verifyFixed(source, deepestAllowed)).Record.Totals()
 	// One folder more, and a record for it written without the builder.
 	over := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "d", inner)}))
 	source.Put(StoredFolderList, over.Hash(), over.Encode())
@@ -272,17 +272,17 @@ func TestATreeThatIsTooDeepIsRefusedHoweverItArrives(t *testing.T) {
 		var told *Error
 		return errors.Is(err, ErrTooDeep) && errors.As(err, &told) && told.Limit == 128
 	}
-	if _, err := Verify(source, forgedRoot); !tooDeep(err) {
+	if _, err := verifyFixed(source, forgedRoot); !tooDeep(err) {
 		t.Fatal(err)
 	}
-	if _, err := Fetch(NewMemoryStore(), forgedRoot, newTestPeer(source)); !tooDeep(err) {
+	if _, err := fetchFixed(NewMemoryStore(), forgedRoot, newTestPeer(source)); !tooDeep(err) {
 		t.Fatal(err)
 	}
 	var bundle bytes.Buffer
 	if err := Export(source, forgedRoot, &bundle); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Import(NewMemoryStore(), forgedRoot, &bundle); !tooDeep(err) {
+	if _, err := importFixed(NewMemoryStore(), forgedRoot, &bundle); !tooDeep(err) {
 		t.Fatal(err)
 	}
 	never := filepath.Join(t.TempDir(), "scionic-never-written")
@@ -293,7 +293,7 @@ func TestATreeThatIsTooDeepIsRefusedHoweverItArrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The deepest tree that a tree may be is taken, and written out.
-	if _, err := Fetch(NewMemoryStore(), deepestAllowed, newTestPeer(source)); err != nil {
+	if _, err := fetchFixed(NewMemoryStore(), deepestAllowed, newTestPeer(source)); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := Lookup(source, deepestAllowed, strings.Repeat("d/", 127)+"file"); err != nil || !found {
@@ -358,7 +358,7 @@ func TestMalformedInputIsAnErrorAndNeverACrash(t *testing.T) {
 	}
 	responder := NewResponder(source)
 	dest := NewMemoryStore()
-	if _, err := must[*Intake](t)(NewIntake(dest, root)).Accept(record); err != nil {
+	if _, err := must[*Intake](t)(intakeFixed(dest, root)).Accept(record); err != nil {
 		t.Fatal(err)
 	}
 	nothing := func([]byte) error { return nil }
@@ -389,17 +389,17 @@ func TestMalformedInputIsAnErrorAndNeverACrash(t *testing.T) {
 		ChunkingFromTag(frame)
 		CheckName(string(frame))
 		responder.Answer(frame, nothing)
-		must[*Intake](t)(NewIntake(dest, root)).Accept(frame)
+		must[*Intake](t)(intakeFixed(dest, root)).Accept(frame)
 		bundle := joined([]byte(BundleMagic), withLength(frame))
-		Import(NewMemoryStore(), root, bytes.NewReader(bundle))
-		Import(NewMemoryStore(), root, bytes.NewReader(frame))
+		importFixed(NewMemoryStore(), root, bytes.NewReader(bundle))
+		importFixed(NewMemoryStore(), root, bytes.NewReader(frame))
 		ReadFrame(bytes.NewReader(frame), 1<<20)
 		Serve(source, bytes.NewReader(frame), &bytes.Buffer{})
 		Serve(source, bytes.NewReader(withLength(frame)), &bytes.Buffer{})
 	}
 	// Whatever got through was a true part of the tree.
 	assertOnlyFrom(t, dest, source)
-	if _, err := Verify(source, root); err != nil {
+	if _, err := verifyFixed(source, root); err != nil {
 		t.Fatal(err)
 	}
 }

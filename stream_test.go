@@ -31,13 +31,13 @@ func TestATreeIsFetchedOverAConnection(t *testing.T) {
 	for _, room := range [][2]int{{RequestsAheadBytes, 1}, {RequestsAheadBytes, 100}, {1 << 20, 1 << 20}} {
 		dest := NewMemoryStore()
 		got, _, served := connected(source, room[0], room[1], func(peer *StreamPeer) fetched {
-			summary, err := Fetch(dest, root, peer)
+			summary, err := fetchFixed(dest, root, peer)
 			return fetched{summary, err}
 		})
 		if served != nil || got.err != nil {
 			t.Fatalf("%v: the fetch gave %v, and the serving %v", room, got.err, served)
 		}
-		want, err := Verify(dest, root)
+		want, err := verifyFixed(dest, root)
 		if err != nil || !sameSummary(got.summary, want) {
 			t.Fatalf("%v: the fetch says %+v, and a check of what it took says %+v (%v)", room, got.summary, want, err)
 		}
@@ -51,7 +51,7 @@ func TestPartsOfATreeAreReadOverAConnection(t *testing.T) {
 	source, root := sampleTree(t)
 	content := corpusBytes("model", 1000)
 	_, _, served := connected(source, RequestsAheadBytes, 7, func(peer *StreamPeer) bool {
-		remote, err := OpenRemote(peer, root)
+		remote, err := openRemoteFixed(peer, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +126,7 @@ func TestRequestsAreSentAheadOfTheirAnswersAndNeverTooFar(t *testing.T) {
 	// further ahead would wait for the server, which waits for the client.
 	dest := NewMemoryStore()
 	got, sent, served := connected(source, RequestsAheadBytes, 1, func(peer *StreamPeer) fetched {
-		summary, err := Fetch(dest, root, peer)
+		summary, err := fetchFixed(dest, root, peer)
 		return fetched{summary, err}
 	})
 	if served != nil || got.err != nil {
@@ -188,21 +188,34 @@ func TestAnAnswerIsItsFramesAndThenALengthOfZero(t *testing.T) {
 	if err != nil || !bytes.Equal(answers, want) {
 		t.Fatalf("%x (%v)", answers, err)
 	}
-	// A request that is malformed ends the serving, and so does one that is
-	// empty, one that is too long, and one that the stream ends inside.
-	for _, bad := range [][]byte{
+	// D2: an unknown request tag within MaxRequestBytes is answered with
+	// RefusalNotSupported and keeps the connection open for subsequent requests.
+	unknownFollowedByValid := slices.Concat(
 		withLength([]byte{0x3a, 1, 2}),
+		withLength(RequestRecord(root).Encode()),
+	)
+	answers, err = serveAll(source, unknownFollowedByValid)
+	wantKeepOpen := slices.Concat(withLength([]byte{0x27, 3}), end, withLength(record), end)
+	if err != nil || !bytes.Equal(answers, wantKeepOpen) {
+		t.Fatalf("unknown tag did not stay open: %x (%v)", answers, err)
+	}
+	// A malformed known request ends the serving, and so does one that is
+	// empty, one that is too long (even with an unknown tag), and one that
+	// the stream ends inside.
+	for _, bad := range [][]byte{
 		withLength(bytes.Repeat([]byte{0x30}, 32)),
+		withLength(bytes.Repeat([]byte{0x30}, 33)),
 		withLength(nil),
 		withLength(bytes.Repeat([]byte{0x33}, MaxRequestBytes+1)),
+		withLength(bytes.Repeat([]byte{0x3a}, MaxRequestBytes+1)),
 		withLength(RequestRecord(root).Encode())[:20],
 	} {
 		if answers, err := serveAll(source, bad); err == nil || len(answers) != 0 {
 			t.Fatalf("%x was answered with %x (%v)", bad, answers, err)
 		}
 	}
-	// What came before it is answered.
-	requests = slices.Concat(withLength(RequestRecord(root).Encode()), withLength([]byte{0x3a}))
+	// What came before a malformed known request is answered.
+	requests = slices.Concat(withLength(RequestRecord(root).Encode()), withLength([]byte{0x30}))
 	answers, err = serveAll(source, requests)
 	if !errors.Is(err, ErrInvalidData) || !bytes.Equal(answers, slices.Concat(withLength(record), end)) {
 		t.Fatalf("%x (%v)", answers, err)

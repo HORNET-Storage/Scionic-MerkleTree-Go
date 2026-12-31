@@ -1,13 +1,13 @@
 # The Scionic tree format (3.0)
 
-This is the format that the Rust, Go and Swift libraries write and check. It says what every hash covers, what a receiver checks, and the bytes of every request and answer. The code in `src/` is held to it by the tests, and the three libraries are held to each other by the vectors in `spec/vectors/` and `spec/fastcdc-vectors/`.
+This is the format that the Rust, Go and Swift libraries write and check. It says what every hash covers, what a receiver checks, and the bytes of every request, answer, and bundle. The code in `src/` is held to it by the tests, and the three libraries are held to each other by the vectors in `spec/vectors/`, `spec/fastcdc-vectors/`, and `spec/fastcdc-256k-vectors/`.
 
 ## In short
 
-- A tree holds a folder of files, or one file, under one CID root.
-- **One hash algorithm per tree**, named by its IPFS multihash code in the root CID:
-  - **`sha2-256`** (code `0x12`, digest length `L = 32`, default): root CID begins `bafkrei` (59 characters).
-  - **`sha3-512`** (code `0x14`, digest length `L = 64`, NIST Category 5): root CID begins `bafkriq` (110 characters).
+- A tree holds a folder of files, or one file, under one Nostr-native Bech32 root (`nsci1...`).
+- **One hash algorithm per tree**, named by its 1-byte algorithm code inside the root and record:
+  - **`sha2-256`** (code `0x12`, digest length `L = 32`, **standard default**): root text begins `nsci1qyf` (66 characters).
+  - **`sha3-512`** (code `0x14`, digest length `L = 64`, **NIST Category 5 post-quantum backup**): root text begins `nsci1qy2` (117 characters).
 - Every hash inside a tree — chunks, classic list Merkle leaves and forks, file and folder owner hashes, and the record root — uses that tree's hash function `H` and digest length `L`. The tree structure is identical across algorithms.
 - **A chunk** is a range of a file's bytes. Its hash is `H(bytes)` and nothing else.
 - **A file** is the list of its chunks, in the file's order. A chunk's number is its place in that list.
@@ -17,7 +17,7 @@ This is the format that the Rust, Go and Swift libraries write and check. It say
 
 ## Conventions
 
-- Every tree chooses one hash function `H` with multihash code `alg` (`0x12` for SHA-256, `L = 32`; or `0x14` for SHA3-512, `L = 64`). No other hash algorithm is accepted. Mixing algorithms inside a tree or matching a record against a root of another algorithm is an error.
+- Every tree chooses one hash function `H` with algorithm code `alg` (`0x12` for SHA-256, `L = 32`; or `0x14` for SHA3-512, `L = 64`). No other hash algorithm is accepted. Mixing algorithms inside a tree or matching a record against a root of another algorithm is an error.
 - Numbers are big-endian, and as wide as the number in brackets says: `size (8)` is eight bytes; `hash (L)` is 32 bytes for SHA-256 or 64 bytes for SHA3-512.
 - `+` joins bytes.
 - Reading is strict. Bytes that could be written in two ways are read in one way only, and bytes left over at the end are an error.
@@ -63,47 +63,52 @@ A list's hash is the top of a classic Merkle tree over its items. Every node of 
   - if `m` is 1, it is the leaf of item `o`;
   - otherwise `k` is the largest power of two that is less than `m`, and it is the fork of `node(o, k)` and `node(o + k, m - k)`.
 - **The list hash** of a list of `n` items is the hash of `node(0, n)`. A list of one item has its leaf's hash. An empty list has `L` zero bytes, and a size of 0.
-- A list has 2^40 items at most.
+- A list has 2^40 items at most (the bound for list trees and branch proofs). A whole list sent as one length-prefixed frame (`length (4)`) cannot exceed 4,294,967,294 bytes of body: at most 119,304,647 items for a SHA-256 file list or 63,161,283 items for a SHA3-512 file list (and a folder list whose entries carry maximum extra data reaches that frame limit around 123,000–131,000 entries).
 
 The first bytes differ for every kind of node, so a leaf is never taken for a fork, nor a file's node for a folder's. A fork covers sizes and counts, so a list of another length never has the same hash. A folder's fork covers a name, so a name has one place in a folder: the one a search for it ends at ("Showing a part").
 
 ## The record and the root
 
 - **The record:** `0x20 + alg (1) + kind (1) + size (8) + hash (L) + chunks (8) + chunk bytes (8) + list bytes (8) + extra data`.
-  - **`alg`** is the tree's multihash code: `0x12` for SHA-256 (`L = 32`) or `0x14` for SHA3-512 (`L = 64`).
+  - **`alg`** is the tree's 1-byte algorithm code: `0x12` for SHA-256 (`L = 32`) or `0x14` for SHA3-512 (`L = 64`).
   - The kind, the size and the hash are those of the file or folder on top.
   - **Chunks** is how many different chunks the tree has, each counted once however often it is listed.
   - **Chunk bytes** is how many bytes those chunks hold.
   - **List bytes** is how many bytes the lists of the tree's different files and folders take: `L + 4` for each item of each different file's list, and each entry's length for each different folder's list.
-- **The record's extra data must hold `chunking`,** which says how the tree's files were chunked ("Chunking"). A builder may add `timestamp`: when the tree was built, in UTC to the second, as `2026-11-12T10:00:00Z`. Any other value is the tree author's own.
+- **The record's extra data must hold `chunking`,** which says how the tree's files were chunked ("Chunking"). A builder may add `timestamp`: when the tree was built, in UTC to the second, as `2026-11-12T10:00:00Z` (a builder convention; readers do not validate its text). Names starting with `scionic.` are reserved for future specification keys: 3.0 builders refuse writing `scionic.*` names, while 3.0 readers pass over unknown `scionic.*` keys. Any other value is the tree author's own.
 - **The totals must be possible:** no more chunks than chunk bytes; no more chunk bytes than the size on top, nor than 8 MiB a chunk; at least `L + 4` list bytes a chunk; and with a file on top, list bytes that are a multiple of `L + 4`. A record that fails this is refused before anything else of the tree is taken.
 - A record is 35,013 bytes at most for SHA-256 and 35,045 bytes at most for SHA3-512.
 - **The root:** `H(record)` (`L` bytes), using the record's `alg`.
-- **The root as text** is a CIDv1 (raw codec `0x55`): the letter `b`, then the base32 (RFC 4648, lower case, no padding) of `0x01 0x55 + alg (1) + L (1) + root (L)`:
-  - **SHA-256:** `0x01 0x55 0x12 0x20 + root (32)` — 59 letters starting with `bafkrei`.
-  - **SHA3-512:** `0x01 0x55 0x14 0x40 + root (64)` — 110 letters starting with `bafkriq`.
-  - No other multihash code, codec, version, or spelling is accepted.
+- **The root as binary bytes:** `0x01 (version) + alg (1) + root (L)` — 34 bytes for SHA-256, 66 bytes for SHA3-512.
+- **The root as text:** canonical lowercase Nostr-native Bech32 (BIP-173 / NIP-19, `const = 1`, no 90-character cap) with human-readable prefix `nsci` over the binary root bytes (`0x01 + alg + root`):
+  - **SHA-256:** `nsci1qyf...` — 66 characters (`34` payload bytes -> `55` 5-bit data chars + 6-char BCH checksum).
+  - **SHA3-512:** `nsci1qy2...` — 117 characters (`66` payload bytes -> `106` 5-bit data chars + 6-char BCH checksum).
+  - Reading is strictly canonical: lowercase only, exact HRP `nsci`, valid Bech32 checksum, zero non-zero trailing 5-to-8 padding bits, version byte `0x01`, supported `alg` (`0x12` or `0x14`), and exact digest length `L`. No other version, prefix, algorithm code, or spelling is accepted.
 
 ## Chunking
 
 A tree's record says how its files were chunked, and every file in the tree is held to it. Chunking is independent of the tree's hash algorithm: the same file cuts at the exact same chunk boundaries under both SHA-256 and SHA3-512.
 
-- **`fastcdc-v1`** chunks by content. It is the way files are chunked.
-  - The constants: `MIN` is 524,288, `TARGET` is 2,097,152 and `MAX` is 8,388,608. The strict mask is `0xFFFFFE0000000000` and the loose mask is `0xFFFFE00000000000`.
-  - The gear table is fixed across all tree hash algorithms and has 256 numbers: `G[i]` is the first 8 bytes, as a big-endian number, of `SHA-256("scionic-fastcdc-v1:gear:" + byte i)`.
+- **`fastcdc-v1`** (**standard default**) chunks by content for maximum deduplication across the network. Use this profile by default.
+  - The constants: `MIN` is 524,288 (512 KiB), `TARGET` is 2,097,152 (2 MiB) and `MAX` is 8,388,608 (8 MiB). The strict mask is `0xFFFFFE0000000000` (top 23 bits) and the loose mask is `0xFFFFE00000000000` (top 19 bits).
+  - Every chunk but a file's last holds more than 524,288 bytes and no more than 8,388,608, and the last holds 1 to 8,388,608. A file of `S` bytes has between `ceil(S / 8388608)` and `(S - 1) / 524289 + 1` chunks, rounded down.
+- **`fastcdc-256k-v1`** (**backup profile for poor or constrained connections**) uses the exact same FastCDC algorithm and gear table scaled down by 8x for transports where downloading 8 MiB chunks risks delay or timeout. Treat this strictly as a backup (just as `sha3-512` is a backup to `sha2-256`): files chunked with `fastcdc-256k-v1` do not share chunk hashes with files chunked with default `fastcdc-v1`.
+  - The constants: `MIN` is 65,536 (64 KiB), `TARGET` is 262,144 (256 KiB) and `MAX` is 2,097,152 (2 MiB). The strict mask is `0xFFFFF00000000000` (top 20 bits) and the loose mask is `0xFFFF000000000000` (top 16 bits).
+  - Every chunk but a file's last holds more than 65,536 bytes and no more than 2,097,152, and the last holds 1 to 2,097,152. A file of `S` bytes has between `ceil(S / 2097152)` and `(S - 1) / 65537 + 1` chunks, rounded down.
+- **Shared FastCDC boundary rule (both `fastcdc-v1` and `fastcdc-256k-v1`):**
+  - The gear table is fixed across all tree hash algorithms and both profiles, with 256 numbers: `G[i]` is the first 8 bytes, as a big-endian number, of `SHA-256("scionic-fastcdc-v1:gear:" + byte i)`.
   - To cut the next chunk from the `n` bytes that are left:
     1. If `n` is `MIN` or less, the chunk is all of them.
     2. Otherwise `limit` is the lesser of `n` and `MAX`, and `h` starts at 0.
     3. For each `i` from `MIN` up to `limit - 1`: `h` becomes `(h << 1) + G[byte i]`, in 64 bits and with the overflow dropped. If `h` and the mask have no bit in common, the chunk ends after byte `i`. The mask is the strict one while `i` is less than `TARGET`, and the loose one from there on.
     4. If no byte ended the chunk, it is `limit` bytes long.
-  - So every chunk but a file's last holds more than 524,288 bytes and no more than 8,388,608, and the last holds 1 to 8,388,608. A file of `S` bytes has between `ceil(S / 8388608)` and `(S - 1) / 524289 + 1` chunks, rounded down.
-- **`fixed-<n>`** chunks every `n` bytes, and is for tests. `n` is written in decimal with no leading zero, from 1 to 8388608. Every chunk but a file's last holds exactly `n` bytes, and the last holds 1 to `n`.
-- A file with no bytes has no chunks, under either.
-- The lengths do not show that a file was chunked where `fastcdc-v1` would chunk it. A checker that holds a file's bytes can chunk them again, and refuse a file whose list is not the chunker's. With that on, the same bytes always have the same file hash.
+- **`fixed-<n>`** chunks every `n` bytes, and is for tests. `n` is written in decimal with no leading zero, from 1 to 8388608. Every chunk but a file's last holds exactly `n` bytes, and the last holds 1 to `n`. Receivers accept `fastcdc-v1` and `fastcdc-256k-v1` by default and refuse `fixed-<n>` unless test fixed chunking is explicitly enabled.
+- A file with no bytes has no chunks, under any profile.
+- The lengths do not show that a file was chunked where FastCDC would chunk it. A checker that holds a file's bytes can chunk them again, and refuse a file whose list is not the chunker's. With that on, the same bytes always have the same file hash.
 - The steps above are the definition, and a chunker may be faster as long as it cuts at the same bytes. One way: `h` holds no more than the last 64 bytes it took, because every step shifts it one bit and a byte has left it 64 steps later. So several stretches that follow one another can be rolled over side by side, each by its own `h` that starts at 0 and takes the 64 bytes before its stretch first. The Rust library does this with four, and its tests hold the result to the steps above.
 - Where a chunk ends decides where the next one begins, so a file is chunked in order. Hashing the chunks needs no order, and can use every core.
 
-`spec/fastcdc-vectors/manifest.json` gives, for inputs of several kinds, where each chunk ends and what each chunk and file hashes to under SHA-256.
+`spec/fastcdc-vectors/manifest.json` (`fastcdc-v1`) and `spec/fastcdc-256k-vectors/manifest.json` (`fastcdc-256k-v1`) give, for inputs of several kinds, where each chunk ends and what each chunk and file hashes to under SHA-256.
 
 ## Showing a part
 
@@ -115,7 +120,7 @@ A sender can show a part of a list without the rest: some of its items, one afte
 
 Every carried node must be used, in that order, and none may be left over. The top that comes out must be the list hash that the file's or folder's hash covers, with the same count and the same size.
 
-**In a folder,** a carried node comes with the name of the first entry under it. At each fork, every entry shown on the left must sort before the name of the first entry on the right, and every entry shown on the right at or after it. The entries a branch shows must themselves be in order, with no name twice.
+**In a folder,** a carried node comes with the name of the first entry under it. At each fork, every entry shown on the left must sort before the name of the first entry on the right, and every entry shown on the right strictly after it, except the right half's own first entry, which has that name. The entries a branch shows must themselves be in order, with no name twice.
 
 **One carried node has no name:** the one that begins with the list's first entry. A branch has it when `start` is more than 0, and it is then the first carried node. A fork's hash covers the first name of its right half, and this node is in no right half, so no hash would cover a name for it. It is sent with a name length of 0, and a branch that gives it a name is refused. Every other carried node has a name of 1 to 255 bytes, and a branch that gives one of them no name is refused. So every byte of a branch is covered by the hash the branch is checked against: no two branches show the same thing.
 
@@ -128,7 +133,7 @@ Every carried node must be used, in that order, and none may be left over. The t
 
 ## What a receiver checks
 
-A receiver starts from a CID root it trusts, which determines the tree's `alg` and `H`. It takes a tree from a peer, from a bundle or out of its own store by the same checks:
+A receiver starts from a root (`nsci1...`) it trusts, which determines the tree's `alg` and `H`. It takes a tree from a peer, from a bundle or out of its own store by the same checks:
 
 1. **The record** must hash under `H` to the root, be well formed, declare the same `alg` as the root, and have totals that are possible for that `alg`.
 2. **A list** is taken only when a list that is already checked names its hash, or the record does. A folder's list must have the hash and the size its parent gives it, with its entries in order. A file's list must have the hash and the size its parent gives it, and its chunks' lengths and their number must fit the way the tree was chunked.
@@ -179,19 +184,35 @@ An answer is one frame. For chunks it is one frame a chunk, in the file's order,
 | `0x27` | `why (1)` | a refusal |
 
 - **Which chunks a peer holds** is one bit a chunk, the first chunk in the highest bit of the first byte. Spare bits are zero. It is what the peer says about itself, and nothing proves it.
-- **A refusal** says 1 when the peer does not hold what was asked for, and 2 when what was asked for lies outside the list or the file. Nothing more comes after it in that answer.
+- **A refusal** says 1 when the peer does not hold what was asked for, 2 when what was asked for lies outside the list or the file, and 3 when the peer does not support the request kind. Nothing more comes after it in that answer.
 - **Every request has a longest answer,** worked out from what the asker already trusts: a file's list is no longer than the file's size allows, no list is longer than the record leaves room for, a chunk is no longer than the tree's way of chunking allows, and a branch is no longer than the items asked for. A longer frame is refused by its length, before its bytes are read.
 
 ## On a connection
 
 - A request is sent as `length (4) + request`.
 - An answer is sent as each of its frames as `length (4) + frame`, and then a length of zero.
-- Requests are answered one at a time, in the order they come. An asker may send requests ahead of their answers. It sends no more than 2,048 bytes of them ahead, so that two ends never wait for each other.
-- A request that is malformed, empty, or longer than 323 bytes ends the connection.
+- Requests are answered one at a time, in the order they come. An asker may send requests ahead of their answers. The 2,048-byte requests-ahead limit is a sender limit for half-duplex askers (which send a batch before reading, requiring sufficient buffering or one request at a time so two ends never wait for each other) and is not enforced by servers; a full-duplex asker with independent concurrent read progress may use a larger bounded window.
+- A completely received request of 1 to 323 bytes whose first byte is outside `0x30`..`0x39` is answered with refusal `3` (not supported) and keeps the connection open. A request that is empty, longer than 323 bytes, truncated, or malformed for a known request kind (including an unknown `alg`) ends the connection.
 
 ## A bundle
 
-A bundle is a tree as one stream: the eight bytes `SCIONIC` and `0x02`, then the record, and then every list and every chunk once, each after what names it. Each comes as `length (4) + frame`. A reader holds it to the checks above. A frame that nothing in the tree names is an error, and so is a stream that ends before the tree is whole.
+A bundle carries a whole tree in one deterministic file that supports **both zero-seek streaming verification on arrival and O(log N) random-access seeking without unpacking**:
+
+1. **Header (8 bytes):** `SCIONIC` + `0x02`.
+2. **Frames (parent-first, each unique object once):** the record (`0x20`, starting at byte offset `8`), followed by every folder list (`0x22`), file list (`0x21`), and chunk (`0x25`), each after what names it, written as `length (4) + frame`.
+3. **End-of-frames sentinel (4 bytes):** `0x00000000` (`length = 0`).
+4. **Index entry count (8 bytes):** `entry_count (8)`, equal to `1 + unique_folders + unique_files + unique_chunks`.
+5. **Sorted fixed-width index (`entry_count` entries, sorted strictly ascending by `(kind_byte, digest)`):**
+   - `kind_byte (1)`: `0x20` (record), `0x21` (file list), `0x22` (folder list), or `0x25` (chunk)
+   - `digest (L)`: `32` bytes for SHA-256, `64` bytes for SHA3-512
+   - `frame_offset (8)`: byte offset from byte `0` of the bundle to that frame's 4-byte length prefix
+   - `frame_len (4)`: frame body length in bytes (excluding the 4-byte length prefix)
+   - Entry width is `45` bytes for SHA-256 and `77` bytes for SHA3-512. Entry `0` is always the single record at offset `8`.
+6. **Trailer (28 bytes at exact EOF):** `alg (1) + reserved (3, must be 0x000000) + entry_count (8) + index_offset (8) + SCIONIDX (8)`. `index_offset` is the exact byte offset where the first index entry starts (12 bytes after the end-of-frames sentinel).
+
+A streaming importer verifies every frame parent-first as it arrives without seeking, stops on the `0x00000000` sentinel, verifies tree completeness and totals, then validates the sorted index and 28-byte trailer in O(1) memory and refuses any trailing bytes. A random-access reader (`BundleStore`) reads the 28-byte trailer in O(1) seeks, verifies the header, sentinel, and root record, and binary-searches the sorted index on disk in O(log N) seeks without loading the index into memory or unpacking the bundle.
+
+A frame that nothing in the tree names is an error, and so is a stream that ends before its index and trailer. Importing into a store skips objects the store already holds (including repeated frames), so validating standalone bundle completeness requires importing into an empty store (and checking for duplicates separately if enforcing strict once-only streams).
 
 ## Limits
 
@@ -199,7 +220,7 @@ A bundle is a tree as one stream: the eight bytes `SCIONIC` and `0x02`, then the
 | --- | --- |
 | Hash digest | 32 bytes (`sha2-256`) or 64 bytes (`sha3-512`) |
 | A chunk | 8,388,608 bytes |
-| A list | 2^40 items |
+| A list | 2^40 items (single-frame whole-list transfer: <= 4,294,967,294 bytes body) |
 | A name | 255 bytes |
 | Extra data | 32 values, a name of 64 bytes, a value of 1,024 bytes: 34,946 bytes in all |
 | An entry | 35,244 bytes (`sha2-256`), 35,276 bytes (`sha3-512`) |
@@ -228,7 +249,7 @@ A tree can hold a name that one system cannot. Writing out is stricter than hold
 
 - A file is read a part at a time and never held whole, and its hash does not depend on how it was read.
 - The record's totals are counted by the checks that a receiver runs, so a tree that is built has passed them.
-- A link is never followed. It is refused, or left out when the builder is told to. Anything that is neither a file nor a folder is refused.
+- A link or a special file is never followed. It is refused, or left out when the builder is told to.
 - That holds too for a link that takes a file's or a folder's place while the folder is read. A builder holds each folder open while it reads it, and opens what is in it from the folder itself, so that no path is looked up twice. Where a system has no way to do that, the builder says so.
 - An entry holds the bytes of the file that the folder lists under the entry's name, and of no other. Where a system changes a name when it looks a path up, as Windows drops a dot or a space from the end of one, a builder opens the file in a way that takes the name as it is.
 - A name that is not UTF-8 is refused.

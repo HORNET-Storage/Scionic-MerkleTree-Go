@@ -241,7 +241,7 @@ func TestTheReadmesGoCodeIsCodeThatIsRun(t *testing.T) {
 	if inOrder([]string{"store := scionic.NewMemoryStore()", "no file has this line"}, sources["example_test.go"]) {
 		t.Fatal("a line that no file has passed for one that is compiled")
 	}
-	if inOrder([]string{"fmt.Println(root) // bafkrei...", "store := scionic.NewMemoryStore()"}, sources["example_test.go"]) {
+	if inOrder([]string{"fmt.Println(root) // nsci1qyf...", "store := scionic.NewMemoryStore()"}, sources["example_test.go"]) {
 		t.Fatal("lines out of their order passed for lines in order")
 	}
 }

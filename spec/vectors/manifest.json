@@ -10,7 +10,7 @@
       "top": {
         "file": []
       },
-      "root": "bafkreiaijj2kmllqqbzbb4x6jyzhzel3ai73amq26abz5rzs2hgvmzl3eq",
+      "root": "nsci1qyfqsjn55ckhpqrjzre0un3j0jghkq3lkqep4uqrnmrn95wd2ejhkfq4pkazg",
       "root_hash": "084a74a62d70807210f2fe4e327c917b023fb0321af0039ec732d1cd56657b24",
       "record": "2012010000000000000000492e35bd5a6d4e785b157a2edaabe989d7be2f05fed40b68057b5de8d5014b62000000000000000000000000000000000000000000000000000100086368756e6b696e67000866697865642d3136",
       "size": 0,
@@ -26,8 +26,8 @@
         }
       ],
       "chunk_list": [],
-      "bundle_length": 106,
-      "bundle_sha256": "3dad33ec89eacd75db0184931a4504143509ef7d21072c64583c9e123e28c360"
+      "bundle_length": 236,
+      "bundle_sha256": "93065bce020dab631252137c494b9e3eb76637508cab1222d0024bf526c156cc"
     },
     {
       "name": "one-chunk",
@@ -42,7 +42,7 @@
           }
         ]
       },
-      "root": "bafkreicoddqy47o2n2vfh7x4oiqhb6ge76uhvlpyargx4rs7l2ncaa27au",
+      "root": "nsci1qyfyux8p3e7a5m4220l0cu3qwruvflag02klspzd0er97h56yqp47pgx7alq3",
       "root_hash": "4e18e18e7dda6eaa53fefc722070f8c4ffa87aadf8044d7e465f5e9a20035f05",
       "record": "20120100000000000000052c0e7cc9661414c1388b3a9cac22b347848b18be2cf32ca9407734a7713a9269000000000000000100000000000000050000000000000024000100086368756e6b696e67000866697865642d3136",
       "size": 5,
@@ -63,8 +63,8 @@
           "length": 5
         }
       ],
-      "bundle_length": 152,
-      "bundle_sha256": "eda7499f57b9be88c2c880c619af83bc8c4ef74e2272750f33791f9df74b8e8d"
+      "bundle_length": 327,
+      "bundle_sha256": "a6602e74eaf07cd778221d512b13455dd99ccc14e84d88515e276ac57e049d75"
     },
     {
       "name": "three-chunks",
@@ -79,7 +79,7 @@
           }
         ]
       },
-      "root": "bafkreicnabgthnczpihuo5kox4tzqdvh3ypfdfmwgoqttdwzkqlayqzqoi",
+      "root": "nsci1qyfy6qzdxw69j7s0ga65a0e8nq820hs72x2evvap8x8dj4qkp3pnqusdvttl9",
       "root_hash": "4d004d33b4597a0f47754ebf27980ea7de1e51959633a1398ed954160c433072",
       "record": "2012010000000000000028bbc05bade3cb02afce2ed8ed45e0dd6fbf34ff0166cb2001909598c856d3efcb00000000000000030000000000000028000000000000006c000100086368756e6b696e67000866697865642d3136",
       "size": 40,
@@ -108,8 +108,8 @@
           "length": 8
         }
       ],
-      "bundle_length": 269,
-      "bundle_sha256": "24ff5b343a1901934dc3c49b40f06586d3fcff6b5c50f90f34e4d9e24d918b23"
+      "bundle_length": 534,
+      "bundle_sha256": "5089b0faef84222fa546a188720c7b4fe95fe526ed1610dcb76e152b7a44ec55"
     },
     {
       "name": "a-chunk-twice",
@@ -132,7 +132,7 @@
           }
         ]
       },
-      "root": "bafkreiezsnm3xz6clumulr2ikuemdhgoatn2aud5hxncnjgyaynwpdlatm",
+      "root": "nsci1qyffny6eh0nuyhgeghr5s4ggcxwvupxm5pg860w6y6jdspsmv7xkpxc8tjpxn",
       "root_hash": "999359bbe7c25d1945c7485508c19cce04dba0507d3dda26a4d8061b678d609b",
       "record": "201201000000000000003027441ecf759cf63d78d8cbd3f584be0853814b904dc0165849ade65d20cd248100000000000000020000000000000020000000000000006c000100086368756e6b696e67000866697865642d3136",
       "size": 48,
@@ -157,8 +157,8 @@
           "length": 16
         }
       ],
-      "bundle_length": 256,
-      "bundle_sha256": "359c9d66d21e54219478a8147ff172003c9517120f74c8bccf73d3fd33e3a56c"
+      "bundle_length": 476,
+      "bundle_sha256": "6a2a8f8565b034a86eeef82f2774a6486615ff60074e7b4f9b64aa1f073a61f0"
     },
     {
       "name": "empty-folder",
@@ -168,7 +168,7 @@
       "top": {
         "folder": []
       },
-      "root": "bafkreiet3cj5lnmje637hufs4j6ratzsn3nw34epjux6f3qnv5vxc5cafi",
+      "root": "nsci1qyff8kyn6k6cjfah70gt9cnazp8nymkmdhcg7nf0uthqmtmtw96yq2sqdxyeq",
       "root_hash": "93d893d5b58927b7f3d0b2e27d104f326edb6df08f4d2fe2ee0daf6b7174402a",
       "record": "2012020000000000000000b0638963235fa6e9fd1d1d55f0d03b95f541efa40911055ec1900a6cbfb73985000000000000000000000000000000000000000000000000000100086368756e6b696e67000866697865642d3136",
       "size": 0,
@@ -184,8 +184,8 @@
         }
       ],
       "chunk_list": [],
-      "bundle_length": 106,
-      "bundle_sha256": "12e42ac5f35cecf611919b22ab44a0fbd1230c63fc887f17b59975198fc5adaf"
+      "bundle_length": 236,
+      "bundle_sha256": "d2cd871843ab4691c225ef44528c4197d4b812acd097fe0f4cc5b8714ca24027"
     },
     {
       "name": "folder",
@@ -281,7 +281,7 @@
           }
         ]
       },
-      "root": "bafkreiapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4ru",
+      "root": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uw",
       "root_hash": "0f55b0dee2eaf6d79dca8588255b95403cc42d99a1837a0e8409b0da1852dc8d",
       "record": "20120200000000000008813ef022b16995b17091d65e63c36bf14bbc2c900e006a71c0e46bbff82b3c1f3f000000000000004c00000000000004990000000000000d2e000200086368756e6b696e67000866697865642d313600046e616d650008612073616d706c65",
       "size": 2177,
@@ -662,8 +662,8 @@
           "length": 1
         }
       ],
-      "bundle_length": 5103,
-      "bundle_sha256": "968fe9f577db4a953a2c953986f46aaaa07ac9dc1d3cd52eb1233d1d0380ba87"
+      "bundle_length": 9103,
+      "bundle_sha256": "89da494f3338bc7ab569c8f5f09ad15e2e86180094c04e44a1c051e2055dd5c6"
     },
     {
       "name": "chunked-by-content",
@@ -678,7 +678,7 @@
           }
         ]
       },
-      "root": "bafkreifhg66fdwzqxfy72xc7xec7sd7g5k3ogcsfuuqi6x5li2rh765hqq",
+      "root": "nsci1qyf2wdau28dnpwt3l4w9lwg9ly87d64kuv9ytffq3a06k34z0la60pq5s594h",
       "root_hash": "a737bc51db30b971fd5c5fb905f90fe6eab6e30a45a5208f5fab46a27ffba784",
       "record": "20120100000000003000006c182d880924bafc6d1b790f596350dcc80e5d898c993049fb7d8ca40bf4e292000000000000000200000000003000000000000000000048000100086368756e6b696e67000a666173746364632d7631",
       "size": 3145728,
@@ -703,8 +703,8 @@
           "length": 1027239
         }
       ],
-      "bundle_length": 3145918,
-      "bundle_sha256": "4e4c18691627824a700a71f5f74323a4dfa577c0ab9bb51d46b2236c640d5094"
+      "bundle_length": 3146138,
+      "bundle_sha256": "e1615679563e9d10790a2ab5bc7f419a429601868f0658814a2d99c61849e794"
     },
     {
       "name": "empty-file-sha3-512",
@@ -714,7 +714,7 @@
       "top": {
         "file": []
       },
-      "root": "bafkriqhm35bskbucoi3wdutolftr2aeucfmxwwdnikfrtuvklymt2f4urz5qod7u2d3d2gj4ftiigb2syvlr6uol3nk2q2coq6twxvlfwplay",
+      "root": "nsci1qy2weh6ry5rgyu3hv8fxukt8r5qfgy2e0dvx6s5tr8f25hse85tefrnmqu8lf58k85vnctxssvr4932hraguhk644p5yapa8d02ktv7kps0pjdqw",
       "root_hash": "ecdf43250682723761d26e59671d009411597b586d428b19d2aa5e193d17948e7b070ff4d0f63d193c2cd0830752c5571f51cbdb55a8684e87a76bd565b3d60c",
       "record": "201401000000000000000018ab5bb4595c59efbc04fd892d40c42e992355f8c1b228f0d0615527a9675e99ebb860ecccfef0019d11ff5a549a18d8e61c458caf9bf67c8ed99ec88dc652ab000000000000000000000000000000000000000000000000000100086368756e6b696e67000866697865642d3136",
       "size": 0,
@@ -730,8 +730,8 @@
         }
       ],
       "chunk_list": [],
-      "bundle_length": 138,
-      "bundle_sha256": "39c15a4bd9d821b97a4446724a06b3b6b4dfd3d232fb7c07fd61a8a271234f82"
+      "bundle_length": 332,
+      "bundle_sha256": "b36ebcc7568950348b2740075abdc982503ee9e0aaa872d39560b048da341f4c"
     },
     {
       "name": "three-chunks-sha3-512",
@@ -746,7 +746,7 @@
           }
         ]
       },
-      "root": "bafkriqekia7o6nf3vw6umnbytxhrzhrt6tvf35fa5lnp4wusg2xaatl76v6clurli3vre4wym5xkjibxfx5ppnxagymxetf7m3gb4yhlulcm4",
+      "root": "nsci1qy2g5sp7au6thtdagc6r38w0rj0r8a82th62p6k6ledfyd4wqpxhlatuyhfzk3htzfedsemw5jsrwt0677mwqdsewfxt7ekvreswhgkyec9vcxm5",
       "root_hash": "8a403eef34bbadbd4634389dcf1c9e33f4ea5df4a0eadafe5a9236ae004d7ff57c25d22b46eb1272d8676ea4a0372dfaf7b6e03619724cbf66cc1e60eba2c4ce",
       "record": "2014010000000000000028e90cf4249aaa6ac8b2bc80db3dadaf8fb8dd476d37e0ae6405cd6cf14028bb0c5ea18c48b901988ea7bf9a779b1489dfd2531d89e70e4eea24ad6527d304e6d70000000000000003000000000000002800000000000000cc000100086368756e6b696e67000866697865642d3136",
       "size": 40,
@@ -775,8 +775,8 @@
           "length": 8
         }
       ],
-      "bundle_length": 397,
-      "bundle_sha256": "e2c6e6c812aeeeb79bfbba16392c440872c512261300ed4be94a8945be10a0a0"
+      "bundle_length": 822,
+      "bundle_sha256": "eae806131a3f570c197cb4332c99eb7e82cdbcb22846a97bed90a539b2ebeb0c"
     },
     {
       "name": "folder-sha3-512",
@@ -872,7 +872,7 @@
           }
         ]
       },
-      "root": "bafkriqhnnwhd5ha4nbzurrpcuxlnbxvje6sdltca4g4ikxscusq67sqiuwnd6cu2fehyscgigvkw6ywrvxnw26a7o2at55bushdolthy7spie",
+      "root": "nsci1qy2w6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sgk9wmh2",
       "root_hash": "ed6d8e3e9c1c687348c5e2a5d6d0dea927a435cc40e1b8855e42a4a1efca08a59a3f0a9a290f8908c835556f62d1addb6d781f76813ef43491c6e5ccf8fc9e82",
       "record": "2014020000000000000881bbdd0a5c8cdc57f8a81c4cd61af3be2ba1623e183f1285e17267f196c4a9c94e32328939b26383bbe14629da1357f365b8c980649c3f6614141875b1f6fe9b03000000000000004c0000000000000499000000000000180e000200086368756e6b696e67000866697865642d313600046e616d650008612073616d706c65",
       "size": 2177,
@@ -1253,8 +1253,8 @@
           "length": 1
         }
       ],
-      "bundle_length": 7919,
-      "bundle_sha256": "a168e480c5063a69be4d409b9c43d7f3f7ef8070a53417d436fa417a3cbbae64"
+      "bundle_length": 14735,
+      "bundle_sha256": "903ee2d4360d25edce666eca1eb10eef46de327c92007c4814302aa31975932b"
     },
     {
       "name": "chunked-by-content-sha3-512",
@@ -1269,7 +1269,7 @@
           }
         ]
       },
-      "root": "bafkriqdx7wmo5qu2sqk6bjiigjsd64jm6ojr7jjo5ob5ywbb4em5xmyy4osmyfa7foizotvmgc2rdc6fn45sjv7hep4rfjtet7f4uokgmyh2e",
+      "root": "nsci1qy280lvcampf49q4uzjssvny8acjeuunr7jja6urm3vzrcgemwe33cayes2p72u3ja82cv94zx9u2memynt7wglez2nxf87tegu5ves05g4jwflc",
       "root_hash": "77fd98eec29a9415e0a50832643f712cf3931fa52eeb83dc5821e119dbb318e3a4cc141f2b91974eac30b5118bc56f3b24d7e723f912a6649fcbca3946660fa2",
       "record": "201401000000000030000059a5caf67c645846d6a0a55eb438502e4713d819478a0669104863e8299e494755af36b8dfe74af52a829de91611482ee2b41c32d095e46f890b57f080900b2f000000000000000200000000003000000000000000000088000100086368756e6b696e67000a666173746364632d7631",
       "size": 3145728,
@@ -1294,8 +1294,130 @@
           "length": 1027239
         }
       ],
-      "bundle_length": 3146014,
-      "bundle_sha256": "ec919354f4f69b7f7eea4481d0f676721daa4985d26844bd10141973c5563959"
+      "bundle_length": 3146362,
+      "bundle_sha256": "55d8053f35689d1cf087f14b7e9d2d6f1ddd713795ab8554d073f6bc4e055607"
+    },
+    {
+      "name": "chunked-by-content-256k",
+      "hash": "sha2-256",
+      "chunking": "fastcdc-256k-v1",
+      "extra": {},
+      "top": {
+        "file": [
+          {
+            "seed": "scionic-fastcdc-256k-v1:corpus:random_2mib",
+            "length": 2097152
+          }
+        ]
+      },
+      "root": "nsci1qyffxtenl58kcg0mlhrz8hat8cy4jqlfyxaxt482sf5d3llmnsmpawsk5c640",
+      "root_hash": "932f33fd0f6c21fbfdc623dfab3e095903e921ba65d4ea8268d8fffb9c361eba",
+      "record": "20120100000000002000008d637b4b26e8c0f3a4a5811ebb79e613394c48d2c6956d5d698c9584dfff46490000000000000007000000000020000000000000000000fc000100086368756e6b696e67000f666173746364632d3235366b2d7631",
+      "size": 2097152,
+      "chunks": 7,
+      "chunk_bytes": 2097152,
+      "list_bytes": 252,
+      "lists": [
+        {
+          "kind": "file",
+          "hash": "8d637b4b26e8c0f3a4a5811ebb79e613394c48d2c6956d5d698c9584dfff4649",
+          "size": 2097152,
+          "bytes": "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc944600057264bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c2500044e92b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc2200046d0ba23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf0005d07bc764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a500050e90692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea989390004b8931760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c00023a61"
+        }
+      ],
+      "chunk_list": [
+        {
+          "hash": "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc9446",
+          "length": 356964
+        },
+        {
+          "hash": "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+          "length": 282258
+        },
+        {
+          "hash": "b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc22",
+          "length": 290059
+        },
+        {
+          "hash": "a23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf",
+          "length": 381051
+        },
+        {
+          "hash": "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+          "length": 331408
+        },
+        {
+          "hash": "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+          "length": 309395
+        },
+        {
+          "hash": "1760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c",
+          "length": 146017
+        }
+      ],
+      "bundle_length": 2097997,
+      "bundle_sha256": "6a3e752972025f4c7f7e5ded032ae19eb5c310934047084b031e8901ab5e128e"
+    },
+    {
+      "name": "chunked-by-content-256k-sha3-512",
+      "hash": "sha3-512",
+      "chunking": "fastcdc-256k-v1",
+      "extra": {},
+      "top": {
+        "file": [
+          {
+            "seed": "scionic-fastcdc-256k-v1:corpus:random_2mib",
+            "length": 2097152
+          }
+        ]
+      },
+      "root": "nsci1qy28qm6qkl4mxq7q97fx78y2p5lnytqthrtlt8r7n7udgrw46206epma4k70qsz690df9qdk6fazpmruwny5qgnynepgd37m6lfgsgynvc4s04r7",
+      "root_hash": "706f40b7ebb303c02f926f1c8a0d3f322c0bb8d7f59c7e9fb8d40dd5d29fac877dadbcf0405a2bda9281b6d27a20ec7c74c94022649e4286c7dbd7d288209366",
+      "record": "2014010000000000200000635d46b36dc5322d4ae7833d7a19214c0495e25fefb3ce11867c9de1b4378825924f277940348de3514dcc1437457589cf1da2ccc37fd12a513a1d06c78ea7000000000000000007000000000020000000000000000001dc000100086368756e6b696e67000f666173746364632d3235366b2d7631",
+      "size": 2097152,
+      "chunks": 7,
+      "chunk_bytes": 2097152,
+      "list_bytes": 476,
+      "lists": [
+        {
+          "kind": "file",
+          "hash": "635d46b36dc5322d4ae7833d7a19214c0495e25fefb3ce11867c9de1b4378825924f277940348de3514dcc1437457589cf1da2ccc37fd12a513a1d06c78ea700",
+          "size": 2097152,
+          "bytes": "e374065fdf2039c9b6f448d6174cf836456553ffb7926371f7417ae471c1dee3a331718e18e2d3164f8b2aa4f175a276639ea11b29dac77bc7fc11ef4205de7f00057264445cb1c41bc6590942d46bc635151df6246c5b00b6ed6124d980dccc56c4b32c15bae3c4c0863602cb1327e9b9de229e30cb2c9eea6b221d8c3a035e4be9e3b500044e92de883547b8d0660a6e20c1ea2a45cfc5329fc31f705abddf01a62ea74ae62b00e7cae73125dee35fe07dee2eb3dcad54a954e16479874828604c27cdbc0cc1b000046d0b9ec3d2de0d6fc32751e55ecded4dd0762488aff3cadb8a77298e21dbf420bbe60c6baf00e60aab2f5b63b842f75db7c5e2e1582457945b07810431d1610fe0890005d07b31df9b2de9bdf6ad770e6522ef2f12daee59291fb38c25b86a25aa851a6a5e424d57dc6403b8acf30a3419d0d6a93b9783c16c67823530119897850bc2581aad00050e90880d73112ba7198419431ada048c0f8b105d85ffd5daae3ab2875d384e4b20d6fc0be62c0ed2e0a288b795747d77d933f14d7eb81ea544d759edc1c531c3bac10004b8935bd6a916dfcb875cd1cd9ff941b2daea744a35869231b1bf4de10e73226c5e57801e889c1ddf8d4e50efe4e64fedbc71cef6e65cf9f77818500ed52bf1290d7700023a61"
+        }
+      ],
+      "chunk_list": [
+        {
+          "hash": "e374065fdf2039c9b6f448d6174cf836456553ffb7926371f7417ae471c1dee3a331718e18e2d3164f8b2aa4f175a276639ea11b29dac77bc7fc11ef4205de7f",
+          "length": 356964
+        },
+        {
+          "hash": "445cb1c41bc6590942d46bc635151df6246c5b00b6ed6124d980dccc56c4b32c15bae3c4c0863602cb1327e9b9de229e30cb2c9eea6b221d8c3a035e4be9e3b5",
+          "length": 282258
+        },
+        {
+          "hash": "de883547b8d0660a6e20c1ea2a45cfc5329fc31f705abddf01a62ea74ae62b00e7cae73125dee35fe07dee2eb3dcad54a954e16479874828604c27cdbc0cc1b0",
+          "length": 290059
+        },
+        {
+          "hash": "9ec3d2de0d6fc32751e55ecded4dd0762488aff3cadb8a77298e21dbf420bbe60c6baf00e60aab2f5b63b842f75db7c5e2e1582457945b07810431d1610fe089",
+          "length": 381051
+        },
+        {
+          "hash": "31df9b2de9bdf6ad770e6522ef2f12daee59291fb38c25b86a25aa851a6a5e424d57dc6403b8acf30a3419d0d6a93b9783c16c67823530119897850bc2581aad",
+          "length": 331408
+        },
+        {
+          "hash": "880d73112ba7198419431ada048c0f8b105d85ffd5daae3ab2875d384e4b20d6fc0be62c0ed2e0a288b795747d77d933f14d7eb81ea544d759edc1c531c3bac1",
+          "length": 309395
+        },
+        {
+          "hash": "5bd6a916dfcb875cd1cd9ff941b2daea744a35869231b1bf4de10e73226c5e57801e889c1ddf8d4e50efe4e64fedbc71cef6e65cf9f77818500ed52bf1290d77",
+          "length": 146017
+        }
+      ],
+      "bundle_length": 2098541,
+      "bundle_sha256": "922389f4e61fe26416d91780c4339f9e4a7d8ef42dd0d72b0e20cd5fd7a8e7b6"
     }
   ],
   "branches": [
@@ -1724,10 +1846,42 @@
     },
     {
       "tree": "folder-sha3-512",
+      "what": "two entries of sha3-512 weights, from the second",
+      "request": "3214d768c5ed91bd07a20e63b951be67345e9384cc1efe29f73d52f879fdd7ce07c84d48db17abab291f8ed476927f3fc272a2cffaf668691b64e8ae0d293b09d1e9000000000000000100000002",
+      "frames": [
+        "241400000000000000030000000000000001000000020100000000000003e836f343f610fc2d33755a3e36c1e23ccee3c0498d8677ee3d5a1e41970f6bbe4f3081957aaed7e19b2503cca9b82ef539197762df541d08e7c197befb1b10e40d00096d6f64656c2e62696e00000200000000000000852044efea873c3b808c4ca2b15c5efa1acb218f80caaace6688e076a6aef9fae8ca409dada449ffc627f636fa4780f0bb48abc528a3e852bc6fa365b0748685520006736861726473000000014995273ab370877967f82e7e49fe1d09752ef70a37503125e7b8c1d6cc8f95e32cef07914e1f4f44db536d2346037e40e0fd8010be1aeaf2315ef57f68bc04e400000000000003e80000"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
       "what": "one name of the sha3-512 top folder",
       "request": "3314bbdd0a5c8cdc57f8a81c4cd61af3be2ba1623e183f1285e17267f196c4a9c94e32328939b26383bbe14629da1357f365b8c980649c3f6614141875b1f6fe9b03000a726561646d652e747874",
       "frames": [
         "2414000000000000000500000000000000030000000101000000000000000ca086ebbfbddb436d58555a931ab2fed38d75d0016f11f1cc4268acf0ad06f58adfb9b4e7ee5386070244089302f3021ff98647741ab3c920902e14f3e3f6ac91000a726561646d652e7478740001000474797065000a746578742f706c61696e0003089a5f92654365401405a934e2668e4d881691bdc7fd8e0eea3fc4616bcf9155f1c2f3e0571283b7593f542b3352340158887d848dcae4822abcbf7ce9579fab00000000000000200000bd86a561c91cd88d2bffb47cff12155d9bec585c340d0108b9a66a43b0e15b3220e5b9114f539a914b3b75095f2ca05fc1b47e8aee3f779b99c42fcf5d719d100000000000000000000c6e6f7468696e672d68657265e796f5ee0d3bd38eb57a431bebdf664b415cdf7504643d4bf161a4db80092099152286a25aba39b03ec8436ce846763fe8bd0cd06596a31200877aad7bf2e6150000000000000855000777656967687473"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
+      "what": "a sha3-512 file's list",
+      "request": "34147c2ea04004da691fa55ba457ab0c6d38c744f3ccf752aa7c10c98313dc79b55e055cfae1f92cd13d2b9ebaadd44828d0f2b8ac5e6107dd3730c347ee19ce0cdd",
+      "frames": [
+        "21c563c1dcff0695ebde284d2ee2d9ca481dca4831f5cfc5ccab95314e0c9e805b55c1fa9808c1f339d90be66913b4be0019dfb01c8fec3110efaf7a5b3c80ddec00000010e4020b3ff4f2cce1bd56afcc914119b8d4329336120580d2384f564b9010e4514e803f01fe307f6b4f5f54814ee7bebd0fb5fec029e4185065188ef123684a4200000010ab367712ff6340ce7447c17c23045eda76d93befa52dae459a40e149c4fec4e4ba21f82155f8cdb4fa8e298495443bb67d580b01ff47c8b1890c9a47e470370900000001"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
+      "what": "four items of a sha3-512 file's list, from the fourth",
+      "request": "351436f343f610fc2d33755a3e36c1e23ccee3c0498d8677ee3d5a1e41970f6bbe4f3081957aaed7e19b2503cca9b82ef539197762df541d08e7c197befb1b10e40d000000000000000300000004",
+      "frames": [
+        "2314000000000000003f0000000000000003000000046fe0074b79122f41c9dc38f960fed1c1781c51e32e09b8a8dcad26c74be3361ba7d6092a399024ee4943e7d162a2e9c194e4c7d4f55f47effeb190c77bbfa0bd000000106ac27ac82820182525ebc120081eb5ff7547a12dd7c100b2f5a66063cf67bde6615bcf7f3f204080f45f454f987b839dce1803f3e1d63ac3797823c21d6800b00000001012889c71c742437da67184000734987795f7ba4c05a363c8c828c7ba800ff7a05d33c8fae078aab96ccad3044c012ed8a395459aaaff5c40fa0f49cae9766c0200000010f602b33de3d3eee970c610712c8f5a8af0d9807fccb4f6dcd533192a5a846d5c79a428aad6d72b01abd25c1732c64681c6725a3e55cd510c0d4c404544d26fba0000001000066c9bb4ab65f416ff3e6f46964d33f0d2e207c8cb14581be6d0cbb9ccb27f409f50f6a13c677953726581ede891110b1484e19810b0572b78e769e50c8f6660050000000000000020fc156d7514d092b33cafc3bb8f04dae1bfc2ce3cbc1a6285856de4747ae617bf2e83aa445b283397b80a434a6649e526ab62c1a8d444a8c7adce0d1cb1c10c6a00000000000000104062605b1684f8936044c87ffdb53183b0c1494905dc75013aff096507b71c3df4f5b4226d5c38b02fd3f640edf8396c9ec1509c86ada0093100ca76f00341b50000000000000010fad3fca5e9030f8270ea44933e9416bdceb0060115c3c21db1d21ff69d3b15c1a23561558f0553a12434b71874f7ca03bedcb8657d83006e720f3a4a8ada1768000000000000008029f2ff17b5c1caaa56b14771fa0fbfeb661e3492fd7ad0d02307b180c787f1fb332790f4215ef507d3ee8d34f1da0966a886856c177ebab589ebeb7444c0bd940000000000000100808decc32cbc559c1bbcbc24e155248c2fbe170b6628958b22c3aadcf3f532db3d823087d13b16cd5c8b7fae69ae1ac1586120ff39ff27564e6266234e40802c00000000000001e8"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
+      "what": "the branch that holds 40 bytes of a sha3-512 file, from byte 100",
+      "request": "361436f343f610fc2d33755a3e36c1e23ccee3c0498d8677ee3d5a1e41970f6bbe4f3081957aaed7e19b2503cca9b82ef539197762df541d08e7c197befb1b10e40d00000000000000640000000000000028",
+      "frames": [
+        "2314000000000000003f000000000000000600000003f602b33de3d3eee970c610712c8f5a8af0d9807fccb4f6dcd533192a5a846d5c79a428aad6d72b01abd25c1732c64681c6725a3e55cd510c0d4c404544d26fba000000109bd3e632dca7cf4d3386f4dcee6557d3930802eea5251612043bbebcad2fba9ed76c99bf738949098cf1a88de4b969643682e88e93567a2cded7a8fce15720f800000010bc6bce64fdb9b8a22e06a537083a5f3dee724a6ea0aabdd4f4228e612d4e8d829139d3bc31461faac69fffc08c2397774f595a6c5be10d61e8f26df7a73f4cff000000100007067ac754d0b94ee4ac47b19552decd5701abbac745c31b951e50720d78aa563688b765286b5e5f228cf2dbca9bac10663a681b1b45059d5447477cb4216bf82e0000000000000040c547f0a69bc2be3d7a4f9d90e23404a619b5f023d5801e8fdddbbdf0d440899abf5a9b296d8ac2997a4b8dab9e0aa76023d3d6ae2d538a408104aa2fec5009e700000000000000204ce439d831ce4a7395d8db3d77e5fa7d579f241b433a933a70468c9b2875fde368edb7cca8d640ca9e8f47d12f2051e8a14670d0287e5c2c98c11d96c04066ee0000000000000010cf48eaec117c49723de9227cd5e6445e9ace283a62aa120199c1df12c6e1672d5cb93bd27b96d0f848e5bef5b30c7920289e904d52839c18367b67fb0106d1a900000000000000206359fc341644d70b239d9c895f72da446ed4cb86742061dd6fad2536d76e9308ad7d91c426bf2ba844736333ae3b14792d1581f297b2164cc5ff1d4ba44723a9000000000000004029f2ff17b5c1caaa56b14771fa0fbfeb661e3492fd7ad0d02307b180c787f1fb332790f4215ef507d3ee8d34f1da0966a886856c177ebab589ebeb7444c0bd940000000000000100808decc32cbc559c1bbcbc24e155248c2fbe170b6628958b22c3aadcf3f532db3d823087d13b16cd5c8b7fae69ae1ac1586120ff39ff27564e6266234e40802c00000000000001e8"
       ]
     },
     {
@@ -1738,6 +1892,30 @@
         "25fe245733078f7151bd0093b355ac82f4",
         "25031516aa0166fe7fa4cb23e87b1f5d01",
         "25e4"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
+      "what": "one sha3-512 chunk",
+      "request": "38142af04f7eee588070cbebb1ffd99d04df578de65c13faf080a60a6c9346cde86957beb94dc0d4ea010e09fdae0321efc9f2a7b556efaad0a733b19f5acf9730f5",
+      "frames": [
+        "258de921ca9b420f24eb9fbdcf"
+      ]
+    },
+    {
+      "tree": "folder-sha3-512",
+      "what": "which chunks of a sha3-512 file are held",
+      "request": "391436f343f610fc2d33755a3e36c1e23ccee3c0498d8677ee3d5a1e41970f6bbe4f3081957aaed7e19b2503cca9b82ef539197762df541d08e7c197befb1b10e40d",
+      "frames": [
+        "26000000000000003ffffffffffffffffe"
+      ]
+    },
+    {
+      "tree": "folder",
+      "what": "an unknown request tag is not supported",
+      "request": "3a0102",
+      "frames": [
+        "2703"
       ]
     }
   ],
@@ -1834,6 +2012,11 @@
     },
     {
       "as": "record",
+      "what": "fewer list bytes than 68 a chunk for sha3-512",
+      "bytes": "2014020000000000000881bbdd0a5c8cdc57f8a81c4cd61af3be2ba1623e183f1285e17267f196c4a9c94e32328939b26383bbe14629da1357f365b8c980649c3f6614141875b1f6fe9b03000000000000004c0000000000000499000000000000142f000100086368756e6b696e67000866697865642d3136"
+    },
+    {
+      "as": "record",
       "what": "extra values out of order",
       "bytes": "20120200000000000008813ef022b16995b17091d65e63c36bf14bbc2c900e006a71c0e46bbff82b3c1f3f000000000000004c00000000000004990000000000000d2e000200046e616d6500017800086368756e6b696e67000866697865642d3136"
     },
@@ -1898,6 +2081,20 @@
       "bytes": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb000000103e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d00000010",
       "alg": "sha2-256",
       "chunking": "fastcdc-v1"
+    },
+    {
+      "as": "file-list-chunking",
+      "what": "a chunk that is not the last and holds exactly 64 KiB in fastcdc-256k-v1",
+      "bytes": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb000100003e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d00000001",
+      "alg": "sha2-256",
+      "chunking": "fastcdc-256k-v1"
+    },
+    {
+      "as": "file-list-chunking",
+      "what": "a chunk longer than 2 MiB in fastcdc-256k-v1",
+      "bytes": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb00200001",
+      "alg": "sha2-256",
+      "chunking": "fastcdc-256k-v1"
     },
     {
       "as": "folder-list",
@@ -2098,6 +2295,17 @@
       }
     },
     {
+      "as": "file-branch",
+      "what": "a sha3-512 file branch held against a sha2-256 file",
+      "bytes": "14000000000000003f000000000000000600000003f602b33de3d3eee970c610712c8f5a8af0d9807fccb4f6dcd533192a5a846d5c79a428aad6d72b01abd25c1732c64681c6725a3e55cd510c0d4c404544d26fba000000109bd3e632dca7cf4d3386f4dcee6557d3930802eea5251612043bbebcad2fba9ed76c99bf738949098cf1a88de4b969643682e88e93567a2cded7a8fce15720f800000010bc6bce64fdb9b8a22e06a537083a5f3dee724a6ea0aabdd4f4228e612d4e8d829139d3bc31461faac69fffc08c2397774f595a6c5be10d61e8f26df7a73f4cff000000100007067ac754d0b94ee4ac47b19552decd5701abbac745c31b951e50720d78aa563688b765286b5e5f228cf2dbca9bac10663a681b1b45059d5447477cb4216bf82e0000000000000040c547f0a69bc2be3d7a4f9d90e23404a619b5f023d5801e8fdddbbdf0d440899abf5a9b296d8ac2997a4b8dab9e0aa76023d3d6ae2d538a408104aa2fec5009e700000000000000204ce439d831ce4a7395d8db3d77e5fa7d579f241b433a933a70468c9b2875fde368edb7cca8d640ca9e8f47d12f2051e8a14670d0287e5c2c98c11d96c04066ee0000000000000010cf48eaec117c49723de9227cd5e6445e9ace283a62aa120199c1df12c6e1672d5cb93bd27b96d0f848e5bef5b30c7920289e904d52839c18367b67fb0106d1a900000000000000206359fc341644d70b239d9c895f72da446ed4cb86742061dd6fad2536d76e9308ad7d91c426bf2ba844736333ae3b14792d1581f297b2164cc5ff1d4ba44723a9000000000000004029f2ff17b5c1caaa56b14771fa0fbfeb661e3492fd7ad0d02307b180c787f1fb332790f4215ef507d3ee8d34f1da0966a886856c177ebab589ebeb7444c0bd940000000000000100808decc32cbc559c1bbcbc24e155248c2fbe170b6628958b22c3aadcf3f532db3d823087d13b16cd5c8b7fae69ae1ac1586120ff39ff27564e6266234e40802c00000000000001e8",
+      "against": {
+        "kind": "file",
+        "alg": "sha2-256",
+        "hash": "b61835af70790806c385348662f18d6c143d0cc48e6406b06a190cc25e094435",
+        "size": 1000
+      }
+    },
+    {
       "as": "folder-branch",
       "what": "a folder branch with unknown hash algorithm",
       "bytes": "1e0000000000000005000000000000000200000001020000000000000000b0638963235fa6e9fd1d1d55f0d03b95f541efa40911055ec1900a6cbfb73985000c6e6f7468696e672d686572650000000374420d8c32809aab663d7a84545bf9fa6a756f6482541efca676eacbb8aad8fc000000000000002000001e1b9f2766c7681ea5aec158cfadaf9c236b98b805e88b6c73cfe7479e0ed814000000000000000c000a726561646d652e747874edf380afbfb93c17ad9cdd0a832fcb3bc7aac2a804e17e2019a5aef6113677fe0000000000000855000777656967687473",
@@ -2150,6 +2358,28 @@
         "alg": "sha3-512",
         "hash": "d768c5ed91bd07a20e63b951be67345e9384cc1efe29f73d52f879fdd7ce07c84d48db17abab291f8ed476927f3fc272a2cffaf668691b64e8ae0d293b09d1e9",
         "size": 2133
+      }
+    },
+    {
+      "as": "folder-branch",
+      "what": "a sha3-512 folder branch held against a sha2-256 folder",
+      "bytes": "1400000000000000050000000000000002000000010200000000000000008e03c16c7aeb958bbbfec3bff8e47cea3198666687405e5614e6fb59f915ab815d03fa8206a45c591af7284a58dd9b8206225a82bb64ae57bfb684cba20111c2000c6e6f7468696e672d6865726500000003089a5f92654365401405a934e2668e4d881691bdc7fd8e0eea3fc4616bcf9155f1c2f3e0571283b7593f542b3352340158887d848dcae4822abcbf7ce9579fab0000000000000020000083dc5abab99d0b31e32f8553d22f12c54cefbb967f55b14ee62036e12089b4a2d54a3623a9b414a166a4e89bd8cd0b48c10b57b3d19bb64b2c0d7396db9f7da0000000000000000c000a726561646d652e747874e796f5ee0d3bd38eb57a431bebdf664b415cdf7504643d4bf161a4db80092099152286a25aba39b03ec8436ce846763fe8bd0cd06596a31200877aad7bf2e6150000000000000855000777656967687473",
+      "against": {
+        "kind": "folder",
+        "alg": "sha2-256",
+        "hash": "5d9e4ebd3c1de85271d97f6e986ddd1f94c3c51320a0530ab3694760f9bef959",
+        "size": 2133
+      }
+    },
+    {
+      "as": "folder-branch",
+      "what": "a folder branch showing one name twice",
+      "bytes": "120000000000000002000000000000000000000002010000000000000001d6263b517a1aea16e28e9aaa6a201bfa2413cf2f287a3cc890722bc9cd2e5a8a0001610000010000000000000001d6263b517a1aea16e28e9aaa6a201bfa2413cf2f287a3cc890722bc9cd2e5a8a00016100000000",
+      "against": {
+        "kind": "folder",
+        "alg": "sha2-256",
+        "hash": "3ef022b16995b17091d65e63c36bf14bbc2c900e006a71c0e46bbff82b3c1f3f",
+        "size": 2177
       }
     },
     {
@@ -2299,7 +2529,7 @@
     {
       "as": "frame",
       "what": "a refusal for a reason that there is not",
-      "bytes": "2703"
+      "bytes": "2704"
     },
     {
       "as": "frame",
@@ -2309,22 +2539,27 @@
     {
       "as": "root",
       "what": "in capital letters",
-      "text": "BAFKREIAPKWYN5YXK63LZ3SUFRASVXFKAHTCC3GNBQN5A5BAJWDNBQUW4RU"
+      "text": "NSCI1QYFQ74DSMM3W4AKHNH9GTZP9TW25Q0XY9KV6RQM6P6ZQNVX6RPFDERG2WL0UW"
     },
     {
       "as": "root",
       "what": "a letter short",
-      "text": "bafkreiapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4r"
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0u"
     },
     {
       "as": "root",
       "what": "a letter more",
-      "text": "bafkreiapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4rua"
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uwq"
     },
     {
       "as": "root",
-      "what": "another first letter",
-      "text": "zafkreiapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4ru"
+      "what": "wrong checksum",
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uq"
+    },
+    {
+      "as": "root",
+      "what": "wrong human-readable prefix (npub)",
+      "text": "npub1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfdergmlj3ml"
     },
     {
       "as": "root",
@@ -2333,33 +2568,93 @@
     },
     {
       "as": "root",
-      "what": "a CID of another kind of content",
-      "text": "bafybeiapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4ru"
+      "what": "sha2-256 root with non-zero trailing bech32 padding bits",
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderfhct6pu"
     },
     {
       "as": "root",
       "what": "sha3-512 root in capital letters",
-      "text": "BAFKRIQHNNWHD5HA4NBZURRPCUXLNBXVJE6SDLTCA4G4IKXSCUSQ67SQIUWND6CU2FEHYSCGIGVKW6YWRVXNW26A7O2AT55BUSHDOLTHY7SPIE"
+      "text": "NSCI1QY2W6MVW86WPC6RNFRZ79FWK6R02JFAYXHXYPCDCS40Y9F9PAL9Q3FV68U9F52G03YYVSD24DA3DRTWMD4UP7A5P8M6RFYWXUHX03LY7SGK9WMH2"
     },
     {
       "as": "root",
       "what": "sha3-512 root a letter short",
-      "text": "bafkriqhnnwhd5ha4nbzurrpcuxlnbxvje6sdltca4g4ikxscusq67sqiuwnd6cu2fehyscgigvkw6ywrvxnw26a7o2at55bushdolthy7spi"
+      "text": "nsci1qy2w6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sgk9wmh"
     },
     {
       "as": "root",
       "what": "sha3-512 root a letter more",
-      "text": "bafkriqhnnwhd5ha4nbzurrpcuxlnbxvje6sdltca4g4ikxscusq67sqiuwnd6cu2fehyscgigvkw6ywrvxnw26a7o2at55bushdolthy7spiea"
+      "text": "nsci1qy2w6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sgk9wmh2q"
     },
     {
       "as": "root",
-      "what": "a CID with an unsupported multihash (sha2-512)",
-      "text": "bafkrighnnwhd5ha4nbzurrpcuxlnbxvje6sdltca4g4ikxscusq67sqiuwnd6cu2fehyscgigvkw6ywrvxnw26a7o2at55bushdolthy7spie"
+      "what": "sha3-512 root wrong checksum",
+      "text": "nsci1qy2w6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sgk9wmhq"
     },
     {
       "as": "root",
-      "what": "a CID with an unsupported multihash (blake3)",
-      "text": "bafkr4iapkwyn5yxk63lz3sufrasvxfkahtcc3gnbqn5a5bajwdnbquw4ru"
+      "what": "sha3-512 root with non-zero trailing bech32 padding bits",
+      "text": "nsci1qy2w6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sftn6w2c"
+    },
+    {
+      "as": "root",
+      "what": "root version 0",
+      "text": "nsci1qqfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfdergw9us7t"
+    },
+    {
+      "as": "root",
+      "what": "root version 2",
+      "text": "nsci1qgfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfdergxn686p"
+    },
+    {
+      "as": "root",
+      "what": "unsupported hash algorithm (sha2-512)",
+      "text": "nsci1qyf76mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sggwz68r"
+    },
+    {
+      "as": "root",
+      "what": "unsupported hash algorithm (blake3)",
+      "text": "nsci1qy0q74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg6ay3qc"
+    },
+    {
+      "as": "root",
+      "what": "sha2-256 algorithm code with 64-byte digest",
+      "text": "nsci1qyfw6mvw86wpc6rnfrz79fwk6r02jfayxhxypcdcs40y9f9pal9q3fv68u9f52g03yyvsd24da3drtwmd4up7a5p8m6rfywxuhx03ly7sg042r68"
+    },
+    {
+      "as": "root",
+      "what": "sha3-512 algorithm code with 32-byte digest",
+      "text": "nsci1qy2q74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfdergznxqj9"
+    },
+    {
+      "as": "root",
+      "what": "a legacy CIDv1 root",
+      "text": "bafkreif2pall7dybz7vecqka3zo24irdwabwdi4wc55jznaq75q7eaavvu"
+    },
+    {
+      "as": "root",
+      "what": "a legacy CIDv0 root",
+      "text": "QmYwAPJzv5CZsnAzt8auVZRn5W2mN4q8G5n6kM5q9c7x1a"
+    },
+    {
+      "as": "root",
+      "what": "a root with padding",
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uw="
+    },
+    {
+      "as": "root",
+      "what": "a root with leading whitespace",
+      "text": " nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uw"
+    },
+    {
+      "as": "root",
+      "what": "a root with trailing newline",
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uw\u000a"
+    },
+    {
+      "as": "root",
+      "what": "a root with a null byte",
+      "text": "nsci1qyfq74dsmm3w4akhnh9gtzp9tw25q0xy9kv6rqm6p6zqnvx6rpfderg2wl0uw\u0000"
     },
     {
       "as": "root",

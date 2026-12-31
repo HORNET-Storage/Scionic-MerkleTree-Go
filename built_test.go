@@ -54,7 +54,7 @@ func TestAFolderHasTheSameRootWhereverItIsAndWhateverItIsCalled(t *testing.T) {
 	if root := must[Root](t)(Build(NewMemoryStore(), roundabout, smallOptions(t))); root != rootA {
 		t.Fatal("the same folder by another path to it is another tree")
 	}
-	if text := rootA.String(); !strings.HasPrefix(text, "bafkrei") || len(text) != 59 {
+	if text := rootA.String(); !strings.HasPrefix(text, "nsci1qyf") || len(text) != 66 {
 		t.Fatalf("the root is written %s", text)
 	}
 }
@@ -118,7 +118,7 @@ func TestIdenticalThingsAreStoredOnce(t *testing.T) {
 	if err != nil || !found || model.Hash() != copied.Hash() || model.Target() != copied.Target() {
 		t.Fatal("two names of one file are two files")
 	}
-	summary := must[*Summary](t)(Verify(store, root))
+	summary := must[*Summary](t)(verifyFixed(store, root))
 	totals := summary.Record.Totals()
 	counts := []uint64{summary.Files, summary.Folders, uint64(store.Count(StoredFileList)), uint64(store.Count(StoredFolderList)), uint64(store.Count(StoredRecord))}
 	if !slices.Equal(counts, []uint64{6, 5, 6, 5, 1}) {
@@ -163,8 +163,8 @@ func TestASecondTreeAddsOnlyWhatIsNew(t *testing.T) {
 	if after := count(); after != [3]int{before[0] + 1, before[1] + 1, before[2] + 2} {
 		t.Fatalf("%v became %v", before, after)
 	}
-	must[*Summary](t)(Verify(store, first))
-	must[*Summary](t)(Verify(store, second))
+	must[*Summary](t)(verifyFixed(store, first))
+	must[*Summary](t)(verifyFixed(store, second))
 	at := func(root Root, path string) Entry {
 		t.Helper()
 		entry, found, err := Lookup(store, root, path)
@@ -208,7 +208,7 @@ func TestAFileThatRepeatsAChunkReadsBackWhole(t *testing.T) {
 		}
 	}
 	root := must[Root](t)(builder.Finish(file, ExtraData{}))
-	summary := must[*Summary](t)(Verify(store, root))
+	summary := must[*Summary](t)(verifyFixed(store, root))
 	if summary.Record.Top().Size != 48 || summary.Record.Totals() != (Totals{Chunks: 2, ChunkBytes: 32, ListBytes: 108}) {
 		t.Fatalf("%+v", summary.Record.Totals())
 	}
@@ -225,7 +225,7 @@ func TestTheSameChunkInTwoFilesIsOneChunk(t *testing.T) {
 	}
 	top := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "second", second), plainEntry(t, "first", first)}))
 	root := must[Root](t)(builder.Finish(top, ExtraData{}))
-	if totals := must[*Summary](t)(Verify(store, root)).Record.Totals(); totals.Chunks != 3 || totals.ChunkBytes != 42 {
+	if totals := must[*Summary](t)(verifyFixed(store, root)).Record.Totals(); totals.Chunks != 3 || totals.ChunkBytes != 42 {
 		t.Fatalf("%+v", totals)
 	}
 	// The builder sorted the entries by name.
@@ -256,7 +256,7 @@ func TestBuildingWithSeveralWorkersGivesTheSameTree(t *testing.T) {
 		if roots[at] != roots[0] || !sameStores(store, stores[0]) {
 			t.Fatal("the number of workers changed the tree")
 		}
-		must[*Summary](t)(Verify(store, roots[at]))
+		must[*Summary](t)(verifyFixed(store, roots[at]))
 	}
 }
 
@@ -354,7 +354,7 @@ func TestEveryEntryCanBeGivenExtraData(t *testing.T) {
 	if model.Hash() != plainModel.Hash() {
 		t.Fatal("extra data changed the file it is said of")
 	}
-	must[*Summary](t)(Verify(store, root))
+	must[*Summary](t)(verifyFixed(store, root))
 	// An error from the one who gives the extra data ends the build, and is
 	// what the build gives.
 	noMore := errors.New("no more extra data")
@@ -372,7 +372,7 @@ func TestAFileOnItsOwnIsATree(t *testing.T) {
 	writeFiles(t, temp, map[string][]byte{"whatever-it-is-called.bin": data, "other-name": data, "empty": nil})
 	store := NewMemoryStore()
 	root := must[Root](t)(Build(store, filepath.Join(temp, "whatever-it-is-called.bin"), smallOptions(t)))
-	summary := must[*Summary](t)(Verify(store, root))
+	summary := must[*Summary](t)(verifyFixed(store, root))
 	if summary.Record.Top().Kind != KindFile || summary.Files != 1 || summary.Folders != 0 {
 		t.Fatalf("%+v", summary)
 	}
@@ -385,7 +385,7 @@ func TestAFileOnItsOwnIsATree(t *testing.T) {
 	}
 	// An empty file is a tree too.
 	empty := must[Root](t)(Build(store, filepath.Join(temp, "empty"), smallOptions(t)))
-	if totals := must[*Summary](t)(Verify(store, empty)).Record.Totals(); totals != (Totals{}) {
+	if totals := must[*Summary](t)(verifyFixed(store, empty)).Record.Totals(); totals != (Totals{}) {
 		t.Fatalf("%+v", totals)
 	}
 	// What is not there is no tree.
@@ -427,7 +427,7 @@ func TestALinkIsNeverFollowed(t *testing.T) {
 	}
 	store := NewMemoryStore()
 	root := must[Root](t)(Build(store, folder, BuildOptions{Chunking: smallChunks(t), Links: LinksSkip}))
-	if summary := must[*Summary](t)(Verify(store, root)); summary.Folders != 1 || summary.Files != 1 {
+	if summary := must[*Summary](t)(verifyFixed(store, root)); summary.Folders != 1 || summary.Files != 1 {
 		t.Fatalf("%+v", summary)
 	}
 	if held, _ := store.Has(StoredChunk, secret); held {
@@ -446,7 +446,7 @@ func TestAFolderInside128OthersIsTooDeep(t *testing.T) {
 	}
 	// 128 folders, one inside the other, is the most there can be.
 	root := must[Root](t)(builder.Finish(inner, ExtraData{}))
-	if folders := must[*Summary](t)(Verify(store, root)).Folders; folders != 128 {
+	if folders := must[*Summary](t)(verifyFixed(store, root)).Folders; folders != 128 {
 		t.Fatal(folders)
 	}
 	tooDeep := func(err error) bool {
@@ -475,7 +475,7 @@ func TestAFolderInside128OthersIsTooDeep(t *testing.T) {
 		return builder.Finish(top, ExtraData{})
 	}
 	// The top, 27 folders, and the hundred: 128 on the longest way down.
-	must[*Summary](t)(Verify(store, must[Root](t)(hundredDeep(27))))
+	must[*Summary](t)(verifyFixed(store, must[Root](t)(hundredDeep(27))))
 	// One more on the way, and the hundred sit too deep under far, though
 	// they are well within the limit under near.
 	if _, err := hundredDeep(28); !tooDeep(err) {
@@ -507,7 +507,7 @@ func TestAFolderOnDiskThatIsTooDeepIsNotBuilt(t *testing.T) {
 	}
 	store := NewMemoryStore()
 	root := must[Root](t)(Build(store, top, smallOptions(t)))
-	if folders := must[*Summary](t)(Verify(store, root)).Folders; folders != 128 {
+	if folders := must[*Summary](t)(verifyFixed(store, root)).Folders; folders != 128 {
 		t.Fatalf("128 folders, one inside the other, are %d folders of a tree", folders)
 	}
 }
@@ -530,11 +530,11 @@ func TestBuildingWithSHA3_512(t *testing.T) {
 		if roots[at] != root || !sameStores(stores[at], store) {
 			t.Fatal("SHA3-512 build differed across worker counts")
 		}
-		if _, err := VerifyWith(stores[at], roots[at], VerifyOptions{Rechunk: true}); err != nil {
+		if _, err := VerifyWith(stores[at], roots[at], VerifyOptions{Rechunk: true, AllowFixedChunking: true}); err != nil {
 			t.Fatalf("SHA3-512 verify failed: %v", err)
 		}
 	}
-	if root.Alg() != HashAlgSHA3_512 || !strings.HasPrefix(root.String(), "bafkriq") || len(root.String()) != 110 {
+	if root.Alg() != HashAlgSHA3_512 || !strings.HasPrefix(root.String(), "nsci1qy2") || len(root.String()) != 117 {
 		t.Fatalf("unexpected SHA3-512 root: %s (%s)", root, root.Alg())
 	}
 	// Verify every hash against the independent oracle.

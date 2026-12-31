@@ -1,7 +1,9 @@
 package scionic
 
 import (
+	"encoding"
 	"encoding/binary"
+	"encoding/json"
 	"iter"
 	"math/bits"
 	"sort"
@@ -66,9 +68,18 @@ const (
 	// TimestampKey names the extra value of a record that says when the
 	// tree was built.
 	TimestampKey = "timestamp"
+	// ReservedExtraPrefix is the extra-data key prefix reserved for future
+	// specification keys. Builders refuse keys with this prefix; readers
+	// preserve them when decoding.
+	ReservedExtraPrefix = "scionic."
 	// ChunkingFastCDCV1 is how a tree says that its files were chunked by
-	// content.
+	// content with the standard default profile (512 KiB min, 2 MiB target,
+	// 8 MiB max).
 	ChunkingFastCDCV1 = "fastcdc-v1"
+	// ChunkingFastCDC256kV1 is how a tree says that its files were chunked
+	// with the smaller backup profile for poor or constrained connections
+	// (64 KiB min, 256 KiB target, 2 MiB max).
+	ChunkingFastCDC256kV1 = "fastcdc-256k-v1"
 
 	chunkingFixedPrefix = "fixed-"
 
@@ -307,6 +318,9 @@ func (e ExtraData) with(name, value string) (ExtraData, error) {
 	if name == "" || len(name) > MaxExtraNameBytes {
 		return ExtraData{}, invalid("the name of an extra value is not 1 to 64 bytes")
 	}
+	if strings.HasPrefix(name, ReservedExtraPrefix) {
+		return ExtraData{}, invalid(`extra data names starting with "scionic." are reserved`)
+	}
 	if !utf8.ValidString(name) {
 		return ExtraData{}, invalid("the name of an extra value is not UTF-8")
 	}
@@ -402,6 +416,24 @@ func (e ExtraData) encodedLen() int {
 		length += 4 + len(pair.name) + len(pair.value)
 	}
 	return length
+}
+
+// estimatedBytes is an approximate in-memory footprint including slice and
+// string overhead.
+func (e ExtraData) estimatedBytes() uint64 {
+	return addSaturating(uint64(len(e.pairs))*128, uint64(e.encodedLen()))
+}
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (e ExtraData) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.ExtraData does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (e *ExtraData) UnmarshalJSON([]byte) error {
+	return invalid("scionic.ExtraData does not support JSON unmarshaling; use the binary format")
 }
 
 func (e ExtraData) appendTo(out []byte) []byte {
@@ -596,6 +628,18 @@ func (e Entry) Equal(other Entry) bool {
 	return e.name == other.name && e.target == other.target && e.extra.Equal(other.extra)
 }
 
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (e Entry) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.Entry does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (e *Entry) UnmarshalJSON([]byte) error {
+	return invalid("scionic.Entry does not support JSON unmarshaling; use the binary format")
+}
+
 func (e Entry) appendTo(out []byte) []byte {
 	out = append(out, byte(e.target.Kind))
 	out = binary.BigEndian.AppendUint64(out, e.target.Size)
@@ -713,17 +757,53 @@ func confirm(target Target, count uint64, top Node) error {
 	return nil
 }
 
+type chunkingKind uint8
+
+const (
+	chunkingFastCDCV1 chunkingKind = iota
+	chunkingFastCDC256kV1
+	chunkingFixed
+)
+
 // Chunking is how a tree's files are split into chunks. The zero value is
-// FastCDCV1.
+// [FastCDCV1] (standard default: 512 KiB min, 2 MiB target, 8 MiB max).
+//
+// Use [FastCDCV1] by default for maximum chunk deduplication across the
+// network. [FastCDC256kV1] (64 KiB min, 256 KiB target, 2 MiB max) is strictly
+// a backup profile for poor or constrained connections where 8 MiB chunks risk
+// delay or timeout — just as [HashAlgSHA3_512] is a post-quantum backup to
+// default [HashAlgSHA256].
 type Chunking struct {
-	// fixed is the size of a chunk when every chunk has one size, and zero
-	// when files are chunked by content.
+	kind  chunkingKind
 	fixed uint32
 }
 
-// FastCDCV1 chunks by content: chunks of more than 512 KiB, about 2 MiB on
-// average, and 8 MiB at most. Only a file's last chunk may be smaller.
+// FastCDCV1 is the standard default content-defined chunking profile
+// ("fastcdc-v1"): chunks of more than 512 KiB, about 2 MiB on average, and
+// 8 MiB at most. Only a file's last chunk may be smaller. Use this by default
+// for maximum deduplication across the network.
 var FastCDCV1 = Chunking{}
+
+// FastCDC256kV1 is the backup content-defined chunking profile for poor or
+// constrained connections ("fastcdc-256k-v1"): chunks of more than 64 KiB,
+// about 256 KiB on average, and 2 MiB at most. Only a file's last chunk may
+// be smaller.
+//
+// Prefer [FastCDCV1] unless smaller chunks are explicitly needed for
+// poor-bandwidth transport: trees built with this profile do not share chunk
+// hashes with trees built with fastcdc-v1.
+var FastCDC256kV1 = Chunking{kind: chunkingFastCDC256kV1}
+
+// FastCDCV1Chunking returns the standard default fastcdc-v1 chunking mode.
+func FastCDCV1Chunking() Chunking {
+	return Chunking{}
+}
+
+// FastCDC256kV1Chunking returns the backup fastcdc-256k-v1 chunking mode for
+// poor or constrained connections.
+func FastCDC256kV1Chunking() Chunking {
+	return Chunking{kind: chunkingFastCDC256kV1}
+}
 
 // FixedChunking chunks at a fixed size, of 1 byte to 8 MiB: every chunk but a
 // file's last holds exactly this many bytes. It is for tests.
@@ -731,24 +811,96 @@ func FixedChunking(size uint32) (Chunking, error) {
 	if size == 0 || size > MaxChunkBytes {
 		return Chunking{}, invalid("a fixed chunk size is not 1 byte to 8 MiB")
 	}
-	return Chunking{fixed: size}, nil
+	return Chunking{kind: chunkingFixed, fixed: size}, nil
+}
+
+func (c Chunking) check() error {
+	switch c.kind {
+	case chunkingFastCDCV1, chunkingFastCDC256kV1:
+		if c.fixed != 0 {
+			return invalid("a fixed chunk size is not 1 byte to 8 MiB")
+		}
+		return nil
+	case chunkingFixed:
+		if c.fixed == 0 || c.fixed > MaxChunkBytes {
+			return invalid("a fixed chunk size is not 1 byte to 8 MiB")
+		}
+		return nil
+	default:
+		return invalid("a record names a way of chunking that is not known")
+	}
+}
+
+// IsContentDefined reports whether c is one of the production content-defined
+// profiles (fastcdc-v1 or fastcdc-256k-v1).
+func (c Chunking) IsContentDefined() bool {
+	return (c.kind == chunkingFastCDCV1 || c.kind == chunkingFastCDC256kV1) && c.fixed == 0
+}
+
+// MaxChunkBytes is the maximum chunk byte length allowed by this chunking mode
+// (8 MiB for fastcdc-v1, 2 MiB for fastcdc-256k-v1, or the fixed size). An
+// invalid chunking returns 0.
+func (c Chunking) MaxChunkBytes() int {
+	if c.check() != nil {
+		return 0
+	}
+	switch c.kind {
+	case chunkingFastCDCV1:
+		return FastCDCMaxSize
+	case chunkingFastCDC256kV1:
+		return FastCDC256kMaxSize
+	case chunkingFixed:
+		return int(c.fixed)
+	default:
+		return 0
+	}
 }
 
 // Fixed gives the size of a chunk when every chunk has one size.
 func (c Chunking) Fixed() (size uint32, fixed bool) {
-	return c.fixed, c.fixed != 0
+	if c.kind == chunkingFixed && c.fixed != 0 {
+		return c.fixed, true
+	}
+	return 0, false
 }
 
-// Tag is how a record says this: "fastcdc-v1", or "fixed-" and the size.
+// Tag is how a record says this: "fastcdc-v1", "fastcdc-256k-v1", or "fixed-"
+// and the size.
 func (c Chunking) Tag() string {
-	if c.fixed == 0 {
+	switch c.kind {
+	case chunkingFastCDCV1:
 		return ChunkingFastCDCV1
+	case chunkingFastCDC256kV1:
+		return ChunkingFastCDC256kV1
+	case chunkingFixed:
+		return chunkingFixedPrefix + strconv.FormatUint(uint64(c.fixed), 10)
+	default:
+		return ""
 	}
-	return chunkingFixedPrefix + strconv.FormatUint(uint64(c.fixed), 10)
 }
 
 func (c Chunking) String() string {
 	return c.Tag()
+}
+
+// MarshalText writes the canonical chunking tag ("fastcdc-v1",
+// "fastcdc-256k-v1", or "fixed-<n>").
+func (c Chunking) MarshalText() ([]byte, error) {
+	if err := c.check(); err != nil {
+		return nil, err
+	}
+	return []byte(c.Tag()), nil
+}
+
+// UnmarshalText reads a canonical chunking tag ("fastcdc-v1",
+// "fastcdc-256k-v1", or "fixed-<n>").
+func (c *Chunking) UnmarshalText(text []byte) error {
+	parsed, err := ChunkingFromTag(text)
+	if err != nil {
+		return err
+	}
+	*c = parsed
+	return nil
 }
 
 // ChunkingFromTag reads what a record says. A size is written in digits with
@@ -762,7 +914,10 @@ func chunkingFromTag(tag string) (Chunking, error) {
 		return Chunking{}, invalid("a record names a way of chunking that is not known")
 	}
 	if tag == ChunkingFastCDCV1 {
-		return FastCDCV1, nil
+		return Chunking{}, nil
+	}
+	if tag == ChunkingFastCDC256kV1 {
+		return Chunking{kind: chunkingFastCDC256kV1}, nil
 	}
 	digits, found := strings.CutPrefix(tag, chunkingFixedPrefix)
 	if !found || digits == "" || len(digits) > 7 || digits[0] == '0' {
@@ -785,13 +940,21 @@ func chunkingFromTag(tag string) (Chunking, error) {
 // CheckLength reports whether a chunk of length bytes fits, as a file's last
 // chunk or as one before it.
 func (c Chunking) CheckLength(length uint32, isLast bool) error {
+	if err := c.check(); err != nil {
+		return err
+	}
 	var fits bool
-	if c.fixed == 0 {
+	switch c.kind {
+	case chunkingFastCDCV1:
 		fits = length >= 1 && length <= FastCDCMaxSize && (isLast || length > FastCDCMinSize)
-	} else if isLast {
-		fits = length >= 1 && length <= c.fixed
-	} else {
-		fits = length == c.fixed
+	case chunkingFastCDC256kV1:
+		fits = length >= 1 && length <= FastCDC256kMaxSize && (isLast || length > FastCDC256kMinSize)
+	case chunkingFixed:
+		if isLast {
+			fits = length >= 1 && length <= c.fixed
+		} else {
+			fits = length == c.fixed
+		}
 	}
 	if !fits {
 		return invalid("a chunk has a length that the tree's way of chunking does not give")
@@ -805,15 +968,27 @@ func (c Chunking) CountBounds(size uint64) (fewest, most uint64) {
 	if size == 0 {
 		return 0, 0
 	}
-	if c.fixed == 0 {
+	switch c.kind {
+	case chunkingFastCDCV1:
 		return (size-1)/FastCDCMaxSize + 1, (size-1)/(FastCDCMinSize+1) + 1
+	case chunkingFastCDC256kV1:
+		return (size-1)/FastCDC256kMaxSize + 1, (size-1)/(FastCDC256kMinSize+1) + 1
+	case chunkingFixed:
+		if c.fixed == 0 {
+			return 0, 0
+		}
+		count := (size-1)/uint64(c.fixed) + 1
+		return count, count
+	default:
+		return 0, 0
 	}
-	count := (size-1)/uint64(c.fixed) + 1
-	return count, count
 }
 
 // CheckCount reports whether a file of size bytes can have count chunks.
 func (c Chunking) CheckCount(size, count uint64) error {
+	if err := c.check(); err != nil {
+		return err
+	}
 	fewest, most := c.CountBounds(size)
 	if count < fewest || count > most {
 		return invalid("a file has a number of chunks that its size does not allow")
@@ -937,6 +1112,24 @@ func (l *FileList) EncodedLen() uint64 {
 	return uint64(len(l.items)) * uint64(l.alg.ListItemBytes())
 }
 
+// estimatedBytes is an approximate in-memory footprint of the decoded list.
+func (l *FileList) estimatedBytes() uint64 {
+	// ChunkRef is Hash (65 bytes) + Length (4 bytes) padded to 72 bytes.
+	return uint64(len(l.items)) * 72
+}
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (l FileList) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.FileList does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (l *FileList) UnmarshalJSON([]byte) error {
+	return invalid("scionic.FileList does not support JSON unmarshaling; use the binary format")
+}
+
 // CheckChunking reports whether every chunk has a length that chunking gives.
 func (l *FileList) CheckChunking(chunking Chunking) error {
 	if err := chunking.CheckCount(l.size, l.Count()); err != nil {
@@ -1042,6 +1235,12 @@ func (f *OpenFile) List() *FileList {
 	return f.list
 }
 
+// estimatedBytes is an approximate in-memory footprint of the open file.
+func (f *OpenFile) estimatedBytes() uint64 {
+	total := addSaturating(f.list.estimatedBytes(), f.tree.estimatedBytes())
+	return addSaturating(total, uint64(len(f.starts))*8)
+}
+
 // StartOf gives the byte at which chunk index starts. The count gives the
 // size.
 func (f *OpenFile) StartOf(index uint64) (uint64, bool) {
@@ -1108,6 +1307,18 @@ func (r *FileBranch) Start() uint64 {
 // changed.
 func (r *FileBranch) Items() []ChunkRef {
 	return r.items
+}
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (r FileBranch) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.FileBranch does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (r *FileBranch) UnmarshalJSON([]byte) error {
+	return invalid("scionic.FileBranch does not support JSON unmarshaling; use the binary format")
 }
 
 // Encode gives the branch's bytes.
@@ -1362,6 +1573,32 @@ func (l *FolderList) EncodedLen() uint64 {
 	return l.encodedLen
 }
 
+// estimatedBytes is an approximate in-memory footprint of the decoded list.
+func (l *FolderList) estimatedBytes() uint64 {
+	// Entry is name (16) + Target (88) + ExtraData slice (24) = 128 bytes.
+	const entryBytes = 128
+	var total uint64
+	for at := range l.entries {
+		entry := &l.entries[at]
+		total = addSaturating(total, entryBytes)
+		total = addSaturating(total, uint64(len(entry.name)))
+		total = addSaturating(total, entry.extra.estimatedBytes())
+	}
+	return total
+}
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (l FolderList) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.FolderList does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (l *FolderList) UnmarshalJSON([]byte) error {
+	return invalid("scionic.FolderList does not support JSON unmarshaling; use the binary format")
+}
+
 // Get gives the entry with this name.
 func (l *FolderList) Get(name string) (Entry, bool) {
 	at := sort.Search(len(l.entries), func(index int) bool { return l.entries[index].name >= name })
@@ -1488,6 +1725,11 @@ func (f *OpenFolder) List() *FolderList {
 	return f.list
 }
 
+// estimatedBytes is an approximate in-memory footprint of the open folder.
+func (f *OpenFolder) estimatedBytes() uint64 {
+	return addSaturating(f.list.estimatedBytes(), f.tree.estimatedBytes())
+}
+
 // Open shows entries start up to, not including, end.
 func (f *OpenFolder) Open(start, end uint64) (*FolderBranch, error) {
 	return f.list.openWith(f.tree, start, end)
@@ -1536,6 +1778,18 @@ func (r *FolderBranch) Start() uint64 {
 // be changed.
 func (r *FolderBranch) Entries() []Entry {
 	return r.entries
+}
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (r FolderBranch) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.FolderBranch does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (r *FolderBranch) UnmarshalJSON([]byte) error {
+	return invalid("scionic.FolderBranch does not support JSON unmarshaling; use the binary format")
 }
 
 // Encode gives the branch's bytes.
@@ -1717,6 +1971,9 @@ func NewRecord(top Target, totals Totals, chunking Chunking, extra ExtraData) (*
 	if !top.Alg().Valid() {
 		return nil, invalid("an unknown hash algorithm")
 	}
+	if err := chunking.check(); err != nil {
+		return nil, err
+	}
 	extra, err := extra.Without(ChunkingKey).WithText(ChunkingKey, chunking.Tag())
 	if err != nil {
 		return nil, err
@@ -1822,6 +2079,37 @@ func (r *Record) Extra() ExtraData {
 func (r *Record) Chunking() Chunking {
 	return r.chunking
 }
+
+// MarshalJSON refuses JSON marshaling so private fields are never silently
+// written as "{}".
+func (r Record) MarshalJSON() ([]byte, error) {
+	return nil, invalid("scionic.Record does not support JSON marshaling; use the binary format")
+}
+
+// UnmarshalJSON refuses JSON unmarshaling so private fields are never silently
+// left empty.
+func (r *Record) UnmarshalJSON([]byte) error {
+	return invalid("scionic.Record does not support JSON unmarshaling; use the binary format")
+}
+
+var (
+	_ encoding.TextMarshaler   = Chunking{}
+	_ encoding.TextUnmarshaler = (*Chunking)(nil)
+	_ json.Marshaler           = ExtraData{}
+	_ json.Unmarshaler         = (*ExtraData)(nil)
+	_ json.Marshaler           = Entry{}
+	_ json.Unmarshaler         = (*Entry)(nil)
+	_ json.Marshaler           = FileList{}
+	_ json.Unmarshaler         = (*FileList)(nil)
+	_ json.Marshaler           = FileBranch{}
+	_ json.Unmarshaler         = (*FileBranch)(nil)
+	_ json.Marshaler           = FolderList{}
+	_ json.Unmarshaler         = (*FolderList)(nil)
+	_ json.Marshaler           = FolderBranch{}
+	_ json.Unmarshaler         = (*FolderBranch)(nil)
+	_ json.Marshaler           = Record{}
+	_ json.Unmarshaler         = (*Record)(nil)
+)
 
 // checkTotals holds a record's numbers to what must hold between them in
 // any tree. Whether the totals are right is checked against the whole tree.

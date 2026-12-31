@@ -4,37 +4,58 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/sha3"
+	"encoding"
 	"fmt"
 	"strings"
 )
 
 const (
-	base32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+	bech32Alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+	bech32Const    = uint32(1)
 	hexAlphabet    = "0123456789abcdef"
+
+	// RootHRP is the Nostr-native Bech32 human-readable prefix for Scionic
+	// Merkle tree roots ("nsci1...").
+	RootHRP = "nsci"
+
+	// RootVersion is the binary version byte at the start of every root's
+	// Bech32 payload ([RootVersion, alg.Code(), digest...]).
+	RootVersion byte = 0x01
 
 	// MaxDigestBytes is the largest digest length of any supported hash
 	// algorithm (SHA3-512: 64 bytes).
 	MaxDigestBytes = 64
 )
 
-// cidv1Raw is the CIDv1 version byte and raw binary multicodec byte.
-var cidv1Raw = [2]byte{0x01, 0x55}
+var bech32Gen = [5]uint32{0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3}
+
+var bech32Rev = [128]int8{
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	15, -1, 10, 17, 21, 20, 26, 30, 7, 5, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, 29, -1, 24, 13, 25, 9, 8, 23, -1, 18, 22, 31, 27, 19, -1,
+	1, 0, 3, 16, 11, 28, 12, 14, 6, 4, 2, -1, -1, -1, -1, -1,
+}
 
 // HashAlg is the hash algorithm used throughout a Scionic Merkle tree.
 //
-// Values are the permanent IPFS multihash codes, so every root CID
-// self-describes the hash algorithm used for the entire tree — chunks,
-// classic list Merkle trees, file/folder owner hashes, and the record root.
+// Values are the permanent algorithm codes (0x12 for SHA-256, 0x14 for
+// SHA3-512), so every root self-describes the hash algorithm used for the
+// entire tree — chunks, classic list Merkle trees, file/folder owner hashes,
+// and the record root.
 type HashAlg uint8
 
 const (
-	// HashAlgSHA256 is SHA-256 (multihash 0x12, 32-byte digest). Default.
+	// HashAlgSHA256 is SHA-256 (code 0x12, 32-byte digest). Standard default.
 	HashAlgSHA256 HashAlg = 0x12
-	// HashAlgSHA3_512 is SHA3-512 (multihash 0x14, 64-byte digest, NIST Category 5).
+	// HashAlgSHA3_512 is SHA3-512 (code 0x14, 64-byte digest, NIST Category 5 post-quantum backup).
 	HashAlgSHA3_512 HashAlg = 0x14
 )
 
-// HashAlgFromCode reads a supported multihash code.
+// HashAlgFromCode reads a supported algorithm code.
 func HashAlgFromCode(code uint8) (HashAlg, bool) {
 	switch HashAlg(code) {
 	case HashAlgSHA256:
@@ -46,7 +67,7 @@ func HashAlgFromCode(code uint8) (HashAlg, bool) {
 	}
 }
 
-// ParseHashAlg reads a canonical multihash name ("sha2-256" or "sha3-512").
+// ParseHashAlg reads a canonical algorithm name ("sha2-256" or "sha3-512").
 func ParseHashAlg(name string) (HashAlg, error) {
 	switch name {
 	case "sha2-256":
@@ -70,7 +91,7 @@ func resolveHashAlg(alg HashAlg) (HashAlg, error) {
 	return alg, nil
 }
 
-// Code is the permanent multihash code (0x12 for SHA-256, 0x14 for SHA3-512).
+// Code is the permanent algorithm code (0x12 for SHA-256, 0x14 for SHA3-512).
 func (a HashAlg) Code() uint8 {
 	return uint8(a)
 }
@@ -135,13 +156,25 @@ func (a HashAlg) MaxRecordBytes() int {
 	return a.RecordFixedBytes() + MaxExtraBytes
 }
 
-// CIDPrefix is the four-byte CIDv1 raw + multihash header
-// ([0x01, 0x55, Code(), DigestLen()]).
-func (a HashAlg) CIDPrefix() [4]byte {
-	return [4]byte{cidv1Raw[0], cidv1Raw[1], a.Code(), byte(a.DigestLen())}
+// MarshalText writes the canonical algorithm name ("sha2-256" or "sha3-512").
+func (a HashAlg) MarshalText() ([]byte, error) {
+	if !a.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	return []byte(a.Name()), nil
 }
 
-// Name is the canonical multihash name ("sha2-256" or "sha3-512").
+// UnmarshalText reads a canonical algorithm name ("sha2-256" or "sha3-512").
+func (a *HashAlg) UnmarshalText(text []byte) error {
+	parsed, err := ParseHashAlg(string(text))
+	if err != nil {
+		return err
+	}
+	*a = parsed
+	return nil
+}
+
+// Name is the canonical algorithm name ("sha2-256" or "sha3-512").
 func (a HashAlg) Name() string {
 	switch a {
 	case HashAlgSHA256:
@@ -153,7 +186,7 @@ func (a HashAlg) Name() string {
 	}
 }
 
-// String is the canonical multihash name for supported algorithms.
+// String is the canonical algorithm name for supported algorithms.
 func (a HashAlg) String() string {
 	if name := a.Name(); name != "" {
 		return name
@@ -161,53 +194,112 @@ func (a HashAlg) String() string {
 	return fmt.Sprintf("HashAlg(0x%02x)", uint8(a))
 }
 
-// base32Lower writes bytes as lowercase base32 with no padding.
-func base32Lower(input []byte) string {
+func bech32PolymodStep(chk uint32, value byte) uint32 {
+	top := chk >> 25
+	chk = ((chk & 0x01ff_ffff) << 5) ^ uint32(value)
+	for i, gen := range bech32Gen {
+		if (top>>i)&1 != 0 {
+			chk ^= gen
+		}
+	}
+	return chk
+}
+
+func bech32HRPExpandPolymod(hrp string) uint32 {
+	chk := uint32(1)
+	for at := 0; at < len(hrp); at++ {
+		chk = bech32PolymodStep(chk, hrp[at]>>5)
+	}
+	chk = bech32PolymodStep(chk, 0)
+	for at := 0; at < len(hrp); at++ {
+		chk = bech32PolymodStep(chk, hrp[at]&0x1f)
+	}
+	return chk
+}
+
+// bech32Encode writes canonical lowercase Bech32 (BIP-173 / Nostr NIP-19,
+// const = 1, no 90-character cap) over 8-bit data converted MSB-first to 5-bit
+// groups with zero right padding.
+func bech32Encode(hrp string, data []byte) string {
+	dataChars := (len(data)*8 + 4) / 5
 	var output strings.Builder
-	output.Grow((len(input)*8 + 4) / 5)
+	output.Grow(len(hrp) + 1 + dataChars + 6)
+	output.WriteString(hrp)
+	output.WriteByte('1')
+	chk := bech32HRPExpandPolymod(hrp)
 	var accumulator uint32
 	var bits uint
-	for _, value := range input {
+	for _, value := range data {
 		accumulator = accumulator<<8 | uint32(value)
 		bits += 8
 		for bits >= 5 {
 			bits -= 5
-			output.WriteByte(base32Alphabet[(accumulator>>bits)&0x1f])
+			group := byte((accumulator >> bits) & 0x1f)
+			chk = bech32PolymodStep(chk, group)
+			output.WriteByte(bech32Alphabet[group])
 		}
 	}
 	if bits != 0 {
-		output.WriteByte(base32Alphabet[(accumulator<<(5-bits))&0x1f])
+		group := byte((accumulator << (5 - bits)) & 0x1f)
+		chk = bech32PolymodStep(chk, group)
+		output.WriteByte(bech32Alphabet[group])
+	}
+	for range 6 {
+		chk = bech32PolymodStep(chk, 0)
+	}
+	polymod := chk ^ bech32Const
+	for i := range 6 {
+		group := byte((polymod >> (5 * (5 - i))) & 0x1f)
+		output.WriteByte(bech32Alphabet[group])
 	}
 	return output.String()
 }
 
-// base32LowerDecode reads lowercase base32 with no padding. A letter outside
-// the alphabet is an error, and so are bits left over that are not zero.
-func base32LowerDecode(input string) ([]byte, error) {
-	output := make([]byte, 0, len(input)*5/8)
+// bech32DecodeLower reads canonical lowercase Bech32 (BIP-173 / Nostr NIP-19,
+// const = 1, no 90-character cap) for expectedHRP. Uppercase or mixed-case
+// input, wrong HRP, invalid checksum, non-alphabet characters, or non-zero
+// leftover 5-to-8 padding bits are refused.
+func bech32DecodeLower(expectedHRP, input string) ([]byte, error) {
+	rest, found := strings.CutPrefix(input, expectedHRP)
+	if !found {
+		return nil, &Error{kind: kindInvalidBech32}
+	}
+	rest, found = strings.CutPrefix(rest, "1")
+	if !found || len(rest) < 6 {
+		return nil, &Error{kind: kindInvalidBech32}
+	}
+	dataLen := len(rest) - 6
+	chk := bech32HRPExpandPolymod(expectedHRP)
+	output := make([]byte, 0, dataLen*5/8)
 	var accumulator uint32
 	var bits uint
-	for at := 0; at < len(input); at++ {
-		letter := input[at]
-		var value byte
-		switch {
-		case letter >= 'a' && letter <= 'z':
-			value = letter - 'a'
-		case letter >= '2' && letter <= '7':
-			value = letter - '2' + 26
-		default:
-			return nil, &Error{kind: kindInvalidBase32}
+	for idx := 0; idx < len(rest); idx++ {
+		letter := rest[idx]
+		if letter >= 128 {
+			return nil, &Error{kind: kindInvalidBech32}
 		}
-		accumulator = accumulator<<5 | uint32(value)
-		bits += 5
-		if bits >= 8 {
-			bits -= 8
-			output = append(output, byte(accumulator>>bits))
-			accumulator &= 1<<bits - 1
+		mapped := bech32Rev[letter]
+		if mapped < 0 {
+			return nil, &Error{kind: kindInvalidBech32}
+		}
+		value := byte(mapped)
+		chk = bech32PolymodStep(chk, value)
+		if idx < dataLen {
+			accumulator = accumulator<<5 | uint32(value)
+			bits += 5
+			if bits >= 8 {
+				bits -= 8
+				output = append(output, byte((accumulator>>bits)&0xff))
+				if bits == 0 {
+					accumulator = 0
+				} else {
+					accumulator &= 1<<bits - 1
+				}
+			}
 		}
 	}
-	if bits != 0 && accumulator != 0 {
-		return nil, &Error{kind: kindInvalidBase32}
+	if chk != bech32Const || bits >= 5 || (bits != 0 && accumulator != 0) {
+		return nil, &Error{kind: kindInvalidBech32}
 	}
 	return output, nil
 }
@@ -324,33 +416,6 @@ func HashFromHex(alg HashAlg, text string) (Hash, error) {
 	return h, nil
 }
 
-// ParseCID reads a canonical CIDv1 raw string into its self-describing [Hash].
-// Only canonical lowercase unpadded base32 with a supported multihash code
-// (0x12 SHA-256 or 0x14 SHA3-512) and exact digest length is accepted.
-func ParseCID(text string) (Hash, error) {
-	notARoot := &Error{kind: kindInvalidRoot, Detail: first120(text)}
-	if !strings.HasPrefix(text, "b") {
-		return Hash{}, notARoot
-	}
-	raw, err := base32LowerDecode(text[1:])
-	if err != nil || len(raw) < 4 || raw[0] != cidv1Raw[0] || raw[1] != cidv1Raw[1] {
-		return Hash{}, notARoot
-	}
-	alg, ok := HashAlgFromCode(raw[2])
-	if !ok {
-		return Hash{}, notARoot
-	}
-	expectedLen := alg.DigestLen()
-	if int(raw[3]) != expectedLen || len(raw) != 4+expectedLen {
-		return Hash{}, notARoot
-	}
-	hash, err := HashFromSlice(alg, raw[4:])
-	if err != nil || hash.CID() != text {
-		return Hash{}, notARoot
-	}
-	return hash, nil
-}
-
 // Alg is the algorithm that produced this hash.
 func (h Hash) Alg() HashAlg {
 	return h.alg
@@ -384,15 +449,33 @@ func (h Hash) String() string {
 	return h.Hex()
 }
 
-// CID encodes this hash as a canonical CIDv1 raw string ("bafkrei..." for
-// SHA-256, "bafkriq..." for SHA3-512).
-func (h Hash) CID() string {
-	n := h.alg.DigestLen()
-	var buf [4 + MaxDigestBytes]byte
-	prefix := h.alg.CIDPrefix()
-	copy(buf[:4], prefix[:])
-	copy(buf[4:4+n], h.bytes[:n])
-	return "b" + base32Lower(buf[:4+n])
+// MarshalText writes the digest as canonical lowercase hex (64 chars for
+// SHA-256, 128 chars for SHA3-512). An unset or invalid hash is an error.
+func (h Hash) MarshalText() ([]byte, error) {
+	if !h.alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	return []byte(h.Hex()), nil
+}
+
+// UnmarshalText reads a digest from canonical lowercase hex (64 chars for
+// SHA-256, 128 chars for SHA3-512).
+func (h *Hash) UnmarshalText(text []byte) error {
+	var alg HashAlg
+	switch len(text) {
+	case 64:
+		alg = HashAlgSHA256
+	case 128:
+		alg = HashAlgSHA3_512
+	default:
+		return &Error{kind: kindInvalidHex}
+	}
+	parsed, err := HashFromHex(alg, string(text))
+	if err != nil {
+		return err
+	}
+	*h = parsed
+	return nil
 }
 
 // IsZero reports whether all digest bytes are zero, which is what an empty
@@ -421,8 +504,9 @@ func (h Hash) appendTagged(out []byte) []byte {
 // Root is the root of a tree: the hash of its record. It is what a tree is
 // known by.
 //
-// Written out, a root is a CIDv1 raw identifier: "bafkrei..." (59 characters)
-// for a SHA-256 tree, or "bafkriq..." (110 characters) for a SHA3-512 tree.
+// Written out, a root is a Nostr-native Bech32 identifier with HRP "nsci"
+// encoding [RootVersion, alg.Code(), digest...]: "nsci1qyf..." (66 characters)
+// for a SHA-256 tree, or "nsci1qy2..." (117 characters) for a SHA3-512 tree.
 type Root struct {
 	hash Hash
 }
@@ -437,12 +521,47 @@ func RootOfRecord(alg HashAlg, record []byte) Root {
 	return Root{hash: HashOf(alg, record)}
 }
 
-// ParseRoot reads a root from its CID text. Only the one canonical spelling
-// for a supported hash algorithm (sha2-256 or sha3-512) is accepted.
+// ParseRoot reads a root from its canonical Nostr-native Bech32 text
+// ("nsci1..."). Only canonical lowercase Bech32 (66 characters for SHA-256,
+// 117 characters for SHA3-512) with version 0x01 and a supported hash
+// algorithm is accepted.
 func ParseRoot(text string) (Root, error) {
-	hash, err := ParseCID(text)
+	notARoot := &Error{kind: kindInvalidRoot, Detail: first128(text)}
+	if len(text) != 66 && len(text) != 117 {
+		return Root{}, notARoot
+	}
+	payload, err := bech32DecodeLower(RootHRP, text)
 	if err != nil {
-		return Root{}, err
+		return Root{}, notARoot
+	}
+	root, err := ParseRootBytes(payload)
+	if err != nil {
+		return Root{}, notARoot
+	}
+	if root.String() != text {
+		return Root{}, notARoot
+	}
+	return root, nil
+}
+
+// ParseRootBytes reads a root from its canonical binary representation:
+// [RootVersion, alg.Code(), digest...] (34 bytes for SHA-256, 66 bytes for
+// SHA3-512).
+func ParseRootBytes(raw []byte) (Root, error) {
+	notRoot := invalid("not a supported binary root identifier")
+	if len(raw) < 2 || raw[0] != RootVersion {
+		return Root{}, notRoot
+	}
+	alg, ok := HashAlgFromCode(raw[1])
+	if !ok {
+		return Root{}, notRoot
+	}
+	if len(raw) != 2+alg.DigestLen() {
+		return Root{}, notRoot
+	}
+	hash, err := HashFromSlice(alg, raw[2:])
+	if err != nil {
+		return Root{}, notRoot
 	}
 	return Root{hash: hash}, nil
 }
@@ -457,7 +576,56 @@ func (r Root) Alg() HashAlg {
 	return r.hash.Alg()
 }
 
-// String is the root as canonical CIDv1 raw text.
-func (r Root) String() string {
-	return r.hash.CID()
+// Bytes is the root as canonical binary bytes: [RootVersion, alg.Code(),
+// digest...] (34 bytes for SHA-256, 66 bytes for SHA3-512). An unset or
+// invalid root returns an error.
+func (r Root) Bytes() ([]byte, error) {
+	if !r.hash.alg.Valid() {
+		return nil, invalid("an unknown hash algorithm")
+	}
+	n := r.hash.alg.DigestLen()
+	out := make([]byte, 2+n)
+	out[0] = RootVersion
+	out[1] = r.hash.alg.Code()
+	copy(out[2:], r.hash.bytes[:n])
+	return out, nil
 }
+
+// String is the root as canonical Nostr-native Bech32 text ("nsci1..."). An
+// unset or invalid root returns "<invalid root>".
+func (r Root) String() string {
+	raw, err := r.Bytes()
+	if err != nil {
+		return "<invalid root>"
+	}
+	return bech32Encode(RootHRP, raw)
+}
+
+// MarshalText writes the root as canonical Nostr-native Bech32 text
+// ("nsci1..."). An unset or invalid root returns an error.
+func (r Root) MarshalText() ([]byte, error) {
+	raw, err := r.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return []byte(bech32Encode(RootHRP, raw)), nil
+}
+
+// UnmarshalText reads a root from its canonical Nostr-native Bech32 text.
+func (r *Root) UnmarshalText(text []byte) error {
+	parsed, err := ParseRoot(string(text))
+	if err != nil {
+		return err
+	}
+	*r = parsed
+	return nil
+}
+
+var (
+	_ encoding.TextMarshaler   = HashAlg(0)
+	_ encoding.TextUnmarshaler = (*HashAlg)(nil)
+	_ encoding.TextMarshaler   = Hash{}
+	_ encoding.TextUnmarshaler = (*Hash)(nil)
+	_ encoding.TextMarshaler   = Root{}
+	_ encoding.TextUnmarshaler = (*Root)(nil)
+)

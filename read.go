@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -96,6 +97,15 @@ func ReadFile(store Store, file Target, out io.Writer) error {
 // ReadFileBytes gives a file's bytes, in memory. Room for them is taken
 // only once every chunk of the file is found.
 func ReadFileBytes(store Store, file Target) ([]byte, error) {
+	return ReadFileBytesWithin(store, file, math.MaxUint64)
+}
+
+// ReadFileBytesWithin gives a file's bytes in memory, refusing any file larger
+// than maxBytes before allocating or reading any chunk.
+func ReadFileBytesWithin(store Store, file Target, maxBytes uint64) ([]byte, error) {
+	if file.Size > maxBytes {
+		return nil, limitExceeded("a file read into memory", maxBytes, file.Size)
+	}
 	if file.Size > uint64(maxInt) {
 		return nil, sizeOverflow("a file read into memory")
 	}

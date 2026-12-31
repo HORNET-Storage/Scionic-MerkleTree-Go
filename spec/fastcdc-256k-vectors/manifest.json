@@ -1,0 +1,297 @@
+{
+  "spec": "fastcdc-256k-v1",
+  "cases": [
+    {
+      "name": "below_min_32kib",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:below_min_32kib",
+      "length": 32768,
+      "boundaries": [
+        32768
+      ],
+      "chunk_sha256": [
+        "e334983343b0d4de29842010fc305fab6aad3cc906de9e9d6afd6288250fcfe4"
+      ],
+      "file_hash": "492dc94a6d2aa49d47042c952f731884af74a360fb76e07f8eef6b6a51af434f"
+    },
+    {
+      "name": "exactly_min_64kib",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:exactly_min_64kib",
+      "length": 65536,
+      "boundaries": [
+        65536
+      ],
+      "chunk_sha256": [
+        "375f24cde3a699f7297cf4c57d265c152234ecb7394013d8113c6bfb6047dbbe"
+      ],
+      "file_hash": "135be4487df4236f4d5b5814ed307f82ba9b6fb34c0d1403eb15f9aa5b0e0419"
+    },
+    {
+      "name": "min_plus_one",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:min_plus_one",
+      "length": 65537,
+      "boundaries": [
+        65537
+      ],
+      "chunk_sha256": [
+        "c6fdb040840f55dcb14b81b0ded436cf879b1e6a1783ca54f6b2fe52f9d56c56"
+      ],
+      "file_hash": "d93faf10bdfa73f7306c15d548f7137a15e0f805cd63848a29c83c29c84d7240"
+    },
+    {
+      "name": "random_512kib",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:random_512kib",
+      "length": 524288,
+      "boundaries": [
+        256684,
+        524288
+      ],
+      "chunk_sha256": [
+        "ee8c12cee4db4d0d3207e0e157100be527e685aaeef5e3a29df344a2c50ffa0f",
+        "7d241abee4d8b15aead89f2c8c793719747234d09955254c7556726c67a966d1"
+      ],
+      "file_hash": "4e35e710d9dc333e9a68fd06d46e3b601ccfb7a01c6a7b135fbe15a894299379"
+    },
+    {
+      "name": "random_2mib",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:random_2mib",
+      "length": 2097152,
+      "boundaries": [
+        356964,
+        639222,
+        929281,
+        1310332,
+        1641740,
+        1951135,
+        2097152
+      ],
+      "chunk_sha256": [
+        "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc9446",
+        "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+        "b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc22",
+        "a23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf",
+        "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+        "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+        "1760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c"
+      ],
+      "file_hash": "8d637b4b26e8c0f3a4a5811ebb79e613394c48d2c6956d5d698c9584dfff4649"
+    },
+    {
+      "name": "random_5mib",
+      "kind": "corpus",
+      "seed": "scionic-fastcdc-256k-v1:corpus:random_5mib",
+      "length": 5242880,
+      "boundaries": [
+        268379,
+        530818,
+        847908,
+        1198061,
+        1524932,
+        1835267,
+        2170756,
+        2437228,
+        2695897,
+        2974682,
+        3255436,
+        3732577,
+        4000579,
+        4321428,
+        4591020,
+        4877159,
+        5213924,
+        5242880
+      ],
+      "chunk_sha256": [
+        "3b446047122beace7b18cde8bf1765a3814284c17d03d920d7f29c289bc47280",
+        "478c35da6498c7b885fce19055e8aee72c4c759f6d2e2d3174d97bd475ec91ac",
+        "1925169d2de2f5ef25f7ae8e506adaee0efd90c2de9058dd059d9dd6df21da99",
+        "a794458509eeccfbfb9cdd58c6e89c38dbbed656747a6eeaa8c9d9a64ff3d6e8",
+        "a99e95eaf7e52527b6331baf55f8512c75a1ab41de67610c026808af83b7f168",
+        "cda9a8e7c0ac013bbf7eac004f4ef96c2ab9827534506463443c8410c8ad6ca6",
+        "787e0e7705b5583f395c1472a0a0f86e4556894f6329fc3e7b8bcddf11df2e78",
+        "2c44a732a69d9faa502f2e6d0c85b306dd229735159cb624c7da0852199f1b33",
+        "5dcd19e13419cc6006d0776c9a5ac1bb1adef35f52d90f963d8c0fb3ca9a32b9",
+        "613e13d545b529036b1344d86a8b8b31e4446ae153808b3cef5ef89a36f64aba",
+        "65a09f026e06efeadb4eb86d101faa5b573a85c540e03a151f5eeb1bddad875e",
+        "65951cb4d2934d2877fa43160b788546d7eda13db28a333b33c5f88ae3f43214",
+        "0e722e6f87f8ca633d8d4831a7929cd3410e2184413919851963cabdaf782dd5",
+        "af34a21c0656699f3b913551433d18d044ebfe1e4e8bd0a9a80d90c78305d34f",
+        "df20b97c52825fe0753d449eb6a7650a09ac83db7317925ddf740d982b36a8f5",
+        "191e62028a144833bdfb9d5eafc848ad6c950a17492c1bda648b515619bc4d16",
+        "85c4e926b9aee026a6871fe6208c9fd7909d094128867ed9ea042822487b76e7",
+        "00aa84c4b43b4c6ef0c374030a8d82b98a6848906845aa485ffc92abc2734ed3"
+      ],
+      "file_hash": "b42442d6314f62f8169491af7fed477fa95693c19293b44504f216652bab2527"
+    },
+    {
+      "name": "zeros_5mib",
+      "kind": "zeros",
+      "length": 5242880,
+      "boundaries": [
+        2097152,
+        4194304,
+        5242880
+      ],
+      "chunk_sha256": [
+        "5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee",
+        "5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee",
+        "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+      ],
+      "file_hash": "c237d0b26be79b9c6accf4b9eed59d2b44a664839034733c7c91c717de34c2b3"
+    },
+    {
+      "name": "edit_insert_4kib_mid",
+      "kind": "edit",
+      "length": 2101248,
+      "base": "random_2mib",
+      "op": "insert",
+      "offset": 1048576,
+      "edit_length": 4096,
+      "payload_seed": "scionic-fastcdc-256k-v1:corpus:edit_insert_4kib_mid",
+      "boundaries": [
+        356964,
+        639222,
+        929281,
+        1314428,
+        1645836,
+        1955231,
+        2101248
+      ],
+      "chunk_sha256": [
+        "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc9446",
+        "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+        "b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc22",
+        "a6e35c71ed782cdd851423d8bf23fe6ac8b663c31ac9fe5d5afaafd0099a9d22",
+        "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+        "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+        "1760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c"
+      ],
+      "reused": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true
+      ],
+      "file_hash": "0bc6fb4a9fe0f9d5a969efa47880cc2e47e2a904505912f70c9ac20ca8e99658"
+    },
+    {
+      "name": "edit_delete_16kib_mid",
+      "kind": "edit",
+      "length": 2080768,
+      "base": "random_2mib",
+      "op": "delete",
+      "offset": 786432,
+      "edit_length": 16384,
+      "boundaries": [
+        356964,
+        639222,
+        912897,
+        1293948,
+        1625356,
+        1934751,
+        2080768
+      ],
+      "chunk_sha256": [
+        "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc9446",
+        "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+        "9c1af0b4c7a0c040f270f94db484b72d3d9890fe0cb51db77e8ee5b664f4a40c",
+        "a23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf",
+        "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+        "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+        "1760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c"
+      ],
+      "reused": [
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      "file_hash": "ea701c321e2996a7922def4fb7b3d5a5d99da425d415a94cfd7ebfdffee81473"
+    },
+    {
+      "name": "edit_prepend_4kib",
+      "kind": "edit",
+      "length": 2101248,
+      "base": "random_2mib",
+      "op": "insert",
+      "edit_length": 4096,
+      "payload_seed": "scionic-fastcdc-256k-v1:corpus:edit_prepend_4kib",
+      "boundaries": [
+        361060,
+        643318,
+        933377,
+        1314428,
+        1645836,
+        1955231,
+        2101248
+      ],
+      "chunk_sha256": [
+        "8283cd2d99a5ea9c7b68024a188c4a8f503e4bcefa542e40d14c7c9eeeaad6a1",
+        "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+        "b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc22",
+        "a23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf",
+        "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+        "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+        "1760e6a2579427a412d51a664435448e3b8f6932c89a99ad4bf72eff6b26838c"
+      ],
+      "reused": [
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "file_hash": "efd4c9aa4d170a74f87d94928f1a661a05e2ef7a64df38a77a6f14fa2dff9d45"
+    },
+    {
+      "name": "edit_append_4kib",
+      "kind": "edit",
+      "length": 2101248,
+      "base": "random_2mib",
+      "op": "insert",
+      "offset": 2097152,
+      "edit_length": 4096,
+      "payload_seed": "scionic-fastcdc-256k-v1:corpus:edit_append_4kib",
+      "boundaries": [
+        356964,
+        639222,
+        929281,
+        1310332,
+        1641740,
+        1951135,
+        2101248
+      ],
+      "chunk_sha256": [
+        "9c8eeb3a8e92f13ce19e716fde7f95dfcd68c713cfe87a3d1db7b6afc3cc9446",
+        "bf9590451092479b112761b72fd32b53e88bdaf590dd6af67ae4513f51d36c25",
+        "b0cdfc349df5db349fa4bff73af8b71e031a3e323bcfb057bb887dc91a82dc22",
+        "a23548906a65e398e80086ca58816cb108442b3c21cc7af84fe1c32baf955aaf",
+        "c764d0c4ddc5578909a2b25b1c1a93976cdabb4493e0c7fbc580cc4b3f5750a5",
+        "692d6f07eeae1a3dc8e06fbe8ad75abadb9f88308d286b298c4031efdea98939",
+        "3b0fdf7b8bf8f80a9748911cb3dfb7abcb0934cd0b3a429109995b4cf1c9b995"
+      ],
+      "reused": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ],
+      "file_hash": "2e970d6d1592d23e43bfd3154be9b7426a773c045a14a780328aa151447c2d06"
+    }
+  ]
+}

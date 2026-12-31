@@ -66,6 +66,15 @@ type Summary struct {
 	Files uint64
 }
 
+// IntakeOptions says how a tree is taken in or read from a peer or bundle.
+// The zero value accepts only content-defined (fastcdc-v1 and fastcdc-256k-v1)
+// trees.
+type IntakeOptions struct {
+	// AllowFixedChunking accepts trees chunked with fixed-<n>, which is for
+	// tests and refused by default.
+	AllowFixedChunking bool
+}
+
 // VerifyOptions says how a held tree is checked, beyond what is always
 // checked. The zero value checks what is always checked, on every core.
 type VerifyOptions struct {
@@ -83,6 +92,9 @@ type VerifyOptions struct {
 	// Workers is how many chunks are hashed at once. Zero is one for each
 	// core.
 	Workers int
+	// AllowFixedChunking accepts trees chunked with fixed-<n>, which is for
+	// tests and refused by default.
+	AllowFixedChunking bool
 }
 
 type intakeMode struct {
@@ -91,6 +103,8 @@ type intakeMode struct {
 	// discard: remove from the store what is damaged there, and want it
 	// again.
 	discard bool
+	// allowFixed: accept trees chunked with fixed-<n>.
+	allowFixed bool
 }
 
 type folderSlot struct {
@@ -164,7 +178,12 @@ type Intake struct {
 // NewIntake starts taking in the tree with this root. If the store holds
 // the tree's record, everything else it holds of the tree is found now.
 func NewIntake(store Store, root Root) (*Intake, error) {
-	return newIntake(store, root, intakeMode{discard: true})
+	return NewIntakeWith(store, root, IntakeOptions{})
+}
+
+// NewIntakeWith starts taking in the tree with this root and explicit options.
+func NewIntakeWith(store Store, root Root, options IntakeOptions) (*Intake, error) {
+	return newIntake(store, root, intakeMode{discard: true, allowFixed: options.AllowFixedChunking})
 }
 
 func bareIntake(store Store, root Root, mode intakeMode) *Intake {
@@ -212,7 +231,7 @@ func measure(store Store, top Target, chunking Chunking) (Totals, error) {
 	if !top.Alg().Valid() {
 		return Totals{}, invalid("an unknown hash algorithm")
 	}
-	intake := bareIntake(store, RootFromHash(ZeroHash(top.Alg())), intakeMode{})
+	intake := bareIntake(store, RootFromHash(ZeroHash(top.Alg())), intakeMode{allowFixed: true})
 	intake.measuring = &chunking
 	if err := intake.refer(top); err != nil {
 		return Totals{}, err
@@ -283,9 +302,7 @@ func (i *Intake) listsLeft() int {
 // longestChunk is the longest chunk the tree's way of chunking allows.
 func (i *Intake) longestChunk() int {
 	if i.record != nil {
-		if size, fixed := i.record.Chunking().Fixed(); fixed {
-			return int(size)
-		}
+		return i.record.Chunking().MaxChunkBytes()
 	}
 	return MaxChunkBytes
 }
@@ -297,11 +314,12 @@ func (i *Intake) longestChunk() int {
 // that the record gives the tree. What the store holds already may come
 // too, and is passed over, so this does not shrink as lists come.
 func (i *Intake) FrameLimit() int {
+	recordMax := i.root.Alg().MaxRecordBytes()
 	if i.record == nil {
-		return MaxRecordBytes
+		return recordMax
 	}
 	limit := max(clampInt(i.record.Totals().ListBytes), i.longestChunk())
-	return max(addOne(limit), MaxRecordBytes)
+	return max(addOne(limit), recordMax)
 }
 
 // AnswerLimit is the longest frame that can answer one of this intake's
@@ -313,7 +331,7 @@ func (i *Intake) AnswerLimit(request Request) int {
 	limit := 0
 	switch request.Kind {
 	case AskRecord:
-		limit = MaxRecordBytes
+		limit = i.root.Alg().MaxRecordBytes()
 	case AskFolder:
 		limit = addOne(i.listsLeft())
 	case AskFile:
@@ -334,7 +352,17 @@ func (i *Intake) AnswerLimit(request Request) int {
 	return max(limit, 2)
 }
 
+func (i *Intake) checkChunkingAllowed(chunking Chunking) error {
+	if !i.mode.allowFixed && !chunking.IsContentDefined() {
+		return invalid("fixed chunking is for tests and is not enabled")
+	}
+	return nil
+}
+
 func (i *Intake) begin(record *Record) error {
+	if err := i.checkChunkingAllowed(record.Chunking()); err != nil {
+		return err
+	}
 	i.record = record
 	if err := i.refer(record.Top()); err != nil {
 		return err
@@ -637,7 +665,7 @@ func (i *Intake) admitFile(list *FileList) error {
 		}
 		i.chunks[item.Hash] = chunk
 	}
-	if _, fixed := chunking.Fixed(); i.mode.rechunk && !fixed {
+	if i.mode.rechunk && chunking.IsContentDefined() {
 		i.toRechunk = append(i.toRechunk, list.Hash())
 	}
 	return nil
@@ -736,6 +764,10 @@ func (i *Intake) rechunkHeld() error {
 
 // rechunk chunks a file's bytes again, and holds the result against its list.
 func (i *Intake) rechunk(list *FileList) error {
+	chunking, err := i.chunking()
+	if err != nil {
+		return err
+	}
 	if i.chunker == nil {
 		i.chunker = &streamChunker{}
 	}
@@ -745,7 +777,7 @@ func (i *Intake) rechunk(list *FileList) error {
 	mischunked := func() error {
 		return invalid("the chunks of a file do not end where its bytes say they end")
 	}
-	err := i.chunker.cut(FastCDCV1, 2*MaxChunkBytes,
+	err = i.chunker.cut(chunking, 2*chunking.MaxChunkBytes(),
 		func(buffer []byte) (int, error) {
 			for len(current) == 0 {
 				if unread == len(items) {
@@ -844,6 +876,9 @@ func (i *Intake) accept(frame []byte, expected *Arrived) (Accepted, error) {
 		}
 		if record.Alg() != alg {
 			return Accepted{}, invalid("a record uses another hash algorithm than its root")
+		}
+		if err := i.checkChunkingAllowed(record.Chunking()); err != nil {
+			return Accepted{}, err
 		}
 		if err := i.store.Put(StoredRecord, i.root.Hash(), frame); err != nil {
 			return Accepted{}, err
@@ -1147,7 +1182,11 @@ func Verify(store Store, root Root) (*Summary, error) {
 // The lists are checked first. Then every chunk is hashed again, several at
 // once, and last, when that is asked for, every file is chunked again.
 func VerifyWith(store Store, root Root, options VerifyOptions) (*Summary, error) {
-	intake, err := newIntake(store, root, intakeMode{rechunk: options.Rechunk, discard: options.DiscardDamaged})
+	intake, err := newIntake(store, root, intakeMode{
+		rechunk:    options.Rechunk,
+		discard:    options.DiscardDamaged,
+		allowFixed: options.AllowFixedChunking,
+	})
 	if err != nil {
 		return nil, err
 	}
