@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"os"
 	"sync"
+	"sync/atomic"
 )
 
 // Read-only random-access Store backed directly by a SCIONIC\x02 indexed
@@ -17,8 +18,12 @@ import (
 // (so Import can stream and verify it without seeking) and ends with a sorted
 // fixed-width lookup index plus a 28-byte trailer. BundleStore reads that
 // trailer in O(1) seeks and serves any record, list, or chunk straight out of
-// the bundle in O(log N) seeks per lookup without unpacking or loading the
-// index into memory.
+// the bundle using a bounded O(1)-memory index block cache (at most O(log N)
+// seeks worst case, typically 0–1 reads on honest trees) without unpacking or
+// loading the full index into memory. Readers that implement [io.ReaderAt]
+// (including [*os.File] and [*bytes.Reader]) use lock-free positioned reads so
+// parallel verifiers and readers scale across cores without a shared reader
+// lock.
 //
 // Like any [Store], low-level [BundleStore.Get] and [BundleStore.Lend] calls
 // check frame bounds, kind, and length without re-hashing every returned
@@ -27,7 +32,18 @@ import (
 // Store.Get or Store.Lend directly on an untrusted bundle must check the hash
 // themselves.
 
-const maxBundleEntryBytes = 1 + MaxDigestBytes + 8 + 4
+const (
+	maxBundleEntryBytes = 1 + MaxDigestBytes + 8 + 4
+	// indexBlockBytes is the maximum byte size of one cached index block
+	// (8 KiB -> 182 SHA-256 entries or 106 SHA3-512 entries per block).
+	indexBlockBytes = 8 * 1024
+	// indexCacheSlots is the fixed slot count of the direct-mapped lock-free
+	// index block cache (256 * 8 KiB = at most ~2 MiB total, strictly O(1)
+	// memory).
+	indexCacheSlots = 256
+	// maxScratchBufBytes caps the capacity of pooled reusable Lend buffers.
+	maxScratchBufBytes = MaxChunkBytes + 16
+)
 
 func storedFrameTag(kind Stored) byte {
 	switch kind {
@@ -137,40 +153,68 @@ func bundleReadExact(r io.Reader, buf []byte, op string) error {
 	return nil
 }
 
-func readFramePayload(r io.ReadSeeker, kind Stored, frameOffset uint64, frameLen uint32, dest []byte) error {
-	if err := bundleSeekStart(r, frameOffset, "seek a bundle frame"); err != nil {
-		return err
+func headerSkip(kind Stored) int {
+	if kind == StoredRecord {
+		return 4
 	}
-	var head [5]byte
-	if err := bundleReadExact(r, head[:], "read a bundle frame header"); err != nil {
-		return err
-	}
-	if binary.BigEndian.Uint32(head[:4]) != frameLen {
+	return 5
+}
+
+func checkFrameHeader(raw []byte, kind Stored, frameLen uint32) error {
+	if binary.BigEndian.Uint32(raw[:4]) != frameLen {
 		return invalid("a bundle frame length does not match its index entry")
 	}
-	if head[4] != storedFrameTag(kind) {
+	if raw[4] != storedFrameTag(kind) {
 		return invalid("a bundle frame tag does not match its index entry")
 	}
-	if kind == StoredRecord {
-		if len(dest) > 0 {
-			dest[0] = head[4]
-			if err := bundleReadExact(r, dest[1:], "read a bundle record"); err != nil {
-				return err
-			}
-		}
-		return nil
+	return nil
+}
+
+func compareEntryKey(eTag byte, eDigest []byte, targetTag byte, targetDigest []byte) int {
+	if eTag < targetTag {
+		return -1
 	}
-	return bundleReadExact(r, dest, "read a bundle frame")
+	if eTag > targetTag {
+		return 1
+	}
+	return bytes.Compare(eDigest, targetDigest)
+}
+
+type cachedIndexBlock struct {
+	blockIdx uint64
+	data     []byte
+}
+
+type blockSearchKind uint8
+
+const (
+	blockSearchFound blockSearchKind = iota
+	blockSearchMissing
+	blockSearchBefore
+	blockSearchAfter
+)
+
+type blockSearch struct {
+	kind     blockSearchKind
+	pos      uint64
+	frameLen uint32
 }
 
 // BundleStore is a read-only [Store] backed directly by a SCIONIC\x02 indexed
 // bundle.
 //
 // Opening a bundle performs O(1) seeks to validate the magic header, footer
-// trailer, end-of-frames sentinel, and root record. Subsequent lookups binary
-// search the sorted fixed-width index in O(log N) seeks per lookup with O(1)
-// memory, so large bundles can be inspected, verified, read by range, or
-// served via [Responder] without unpacking them first.
+// trailer, end-of-frames sentinel, and root record. Subsequent lookups search
+// the sorted fixed-width index using a bounded O(1)-memory index block cache
+// (at most O(log N) seeks worst case, typically 0–1 reads on honest trees), so
+// large bundles can be inspected, verified, read by range, or served via
+// [Responder] without unpacking them first.
+//
+// Readers that implement [io.ReaderAt] (such as [*os.File], [*bytes.Reader],
+// and [*io.SectionReader]) perform lock-free positioned reads, allowing
+// concurrent verifiers and readers to scale across CPU cores without a shared
+// reader mutex. Other [io.ReadSeeker] implementations fall back to mutex-locked
+// seek-and-read access.
 //
 // Like any [Store], [BundleStore.Get] and [BundleStore.Lend] check frame
 // bounds, kind, and length without re-hashing every returned payload;
@@ -179,20 +223,26 @@ func readFramePayload(r io.ReadSeeker, kind Stored, frameOffset uint64, frameLen
 //
 // A BundleStore is safe for concurrent use by multiple goroutines.
 type BundleStore struct {
-	lock        sync.Mutex
-	reader      io.ReadSeeker
-	closer      io.Closer
-	scratchLock sync.Mutex
-	scratch     []byte
-	root        Root
-	alg         HashAlg
-	framesEnd   uint64
-	indexOffset uint64
-	entryCount  uint64
+	lock            sync.Mutex
+	reader          io.ReadSeeker
+	readerAt        io.ReaderAt
+	closer          io.Closer
+	indexCache      [indexCacheSlots]atomic.Pointer[cachedIndexBlock]
+	splits          atomic.Pointer[[2]uint64]
+	scratchPool     sync.Pool
+	root            Root
+	alg             HashAlg
+	recordFrameLen  uint32
+	framesEnd       uint64
+	indexOffset     uint64
+	entryCount      uint64
+	entriesPerBlock uint64
 }
 
 // OpenBundleStore opens an indexed SCIONIC\x02 bundle file on disk as a
-// read-only [Store]. Call [BundleStore.Close] when done.
+// read-only [Store]. Reads use positioned file I/O via [io.ReaderAt] with no
+// shared reader mutex, allowing concurrent verifiers and readers to run in
+// parallel across CPU cores. Call [BundleStore.Close] when done.
 func OpenBundleStore(path string) (*BundleStore, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -207,6 +257,7 @@ func OpenBundleStore(path string) (*BundleStore, error) {
 }
 
 // NewBundleStore opens an indexed SCIONIC\x02 bundle from any seekable reader.
+// If r also implements [io.ReaderAt], reads use lock-free positioned I/O.
 // Closing the returned BundleStore does not close r.
 func NewBundleStore(r io.ReadSeeker) (*BundleStore, error) {
 	if r == nil {
@@ -335,10 +386,17 @@ func newBundleStore(r io.ReadSeeker, closer io.Closer) (*BundleStore, error) {
 	}
 
 	// Read and verify the root record frame at offset 8.
-	recordBytes := make([]byte, int(len0))
-	if err := readFramePayload(r, StoredRecord, offset0, len0, recordBytes); err != nil {
+	if err := bundleSeekStart(r, offset0, "seek a bundle frame"); err != nil {
 		return nil, err
 	}
+	recordFrame := make([]byte, 4+int(len0))
+	if err := bundleReadExact(r, recordFrame, "read a bundle record"); err != nil {
+		return nil, err
+	}
+	if err := checkFrameHeader(recordFrame, StoredRecord, len0); err != nil {
+		return nil, err
+	}
+	recordBytes := recordFrame[4:]
 	root := RootOfRecord(alg, recordBytes)
 	rootHash := root.Hash()
 	if !bytes.Equal(rootHash.rawBytes(), digest0) {
@@ -352,14 +410,19 @@ func newBundleStore(r io.ReadSeeker, closer io.Closer) (*BundleStore, error) {
 		return nil, invalid("a record uses another hash algorithm than its bundle")
 	}
 
+	ra, _ := r.(io.ReaderAt)
+	entriesPerBlock := uint64(max(1, indexBlockBytes/width))
 	return &BundleStore{
-		reader:      r,
-		closer:      closer,
-		root:        root,
-		alg:         alg,
-		framesEnd:   framesEnd,
-		indexOffset: indexOffset,
-		entryCount:  entryCount,
+		reader:          r,
+		readerAt:        ra,
+		closer:          closer,
+		root:            root,
+		alg:             alg,
+		recordFrameLen:  len0,
+		framesEnd:       framesEnd,
+		indexOffset:     indexOffset,
+		entryCount:      entryCount,
+		entriesPerBlock: entriesPerBlock,
 	}, nil
 }
 
@@ -392,8 +455,200 @@ func (s *BundleStore) EntryCount() uint64 {
 	return s.entryCount
 }
 
-func (s *BundleStore) lookupLocked(kind Stored, hash Hash) (uint64, uint32, bool, error) {
+func (s *BundleStore) readExactAt(offset uint64, dest []byte, op string) error {
+	if offset > math.MaxInt64 {
+		return invalid("a bundle offset overflows seek")
+	}
+	end, ok := addChecked(offset, uint64(len(dest)))
+	if !ok || end > math.MaxInt64 {
+		return invalid("a bundle offset overflows seek")
+	}
+	if len(dest) == 0 {
+		return nil
+	}
+	if s.readerAt != nil {
+		pos := int64(offset)
+		for len(dest) > 0 {
+			n, err := s.readerAt.ReadAt(dest, pos)
+			if n > 0 {
+				pos += int64(n)
+				dest = dest[n:]
+			}
+			if len(dest) == 0 {
+				if err == nil || err == io.EOF {
+					return nil
+				}
+				return streamError(op, err)
+			}
+			if err != nil {
+				if err == io.EOF || err == io.ErrUnexpectedEOF {
+					return invalid("a bundle is cut short")
+				}
+				return streamError(op, err)
+			}
+			if n == 0 {
+				return invalid("a bundle is cut short")
+			}
+		}
+		return nil
+	}
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if err := bundleSeekStart(s.reader, offset, op); err != nil {
+		return err
+	}
+	return bundleReadExact(s.reader, dest, op)
+}
+
+func (s *BundleStore) loadBlock(blockIdx uint64) (uint64, uint64, []byte, error) {
+	blkStart := blockIdx * s.entriesPerBlock
+	if blkStart >= s.entryCount {
+		return blkStart, blkStart, nil, nil
+	}
+	blkEnd := min(blkStart+s.entriesPerBlock, s.entryCount)
+	slot := blockIdx & (indexCacheSlots - 1)
+	if cached := s.indexCache[slot].Load(); cached != nil && cached.blockIdx == blockIdx {
+		return blkStart, blkEnd, cached.data, nil
+	}
+	width := bundleEntryBytes(s.alg)
+	byteLen := int(blkEnd-blkStart) * width
+	bytePos := s.indexOffset + blkStart*uint64(width)
+	buf := make([]byte, byteLen)
+	if err := s.readExactAt(bytePos, buf, "read a bundle index block"); err != nil {
+		return 0, 0, nil, err
+	}
+	s.indexCache[slot].Store(&cachedIndexBlock{
+		blockIdx: blockIdx,
+		data:     buf,
+	})
+	return blkStart, blkEnd, buf, nil
+}
+
+func (s *BundleStore) entryTagAt(idx uint64) (byte, error) {
+	blockIdx := idx / s.entriesPerBlock
+	blkStart, _, data, err := s.loadBlock(blockIdx)
+	if err != nil {
+		return 0, err
+	}
+	width := bundleEntryBytes(s.alg)
+	offset := int(idx-blkStart) * width
+	return data[offset], nil
+}
+
+func (s *BundleStore) lowerBoundTag(wantTag byte, lo, hi uint64) (uint64, error) {
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		tag, err := s.entryTagAt(mid)
+		if err != nil {
+			return 0, err
+		}
+		if tag < wantTag {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo, nil
+}
+
+func (s *BundleStore) tagBounds(targetTag byte) (uint64, uint64, error) {
+	sp := s.splits.Load()
+	if sp == nil {
+		fs, err := s.lowerBoundTag(byte(FrameFolderList), 1, s.entryCount)
+		if err != nil {
+			return 0, 0, err
+		}
+		cs, err := s.lowerBoundTag(byte(FrameChunk), fs, s.entryCount)
+		if err != nil {
+			return 0, 0, err
+		}
+		computed := &[2]uint64{fs, cs}
+		s.splits.Store(computed)
+		sp = computed
+	}
+	folderStart, chunkStart := sp[0], sp[1]
+	switch FrameKind(targetTag) {
+	case FrameFileList:
+		return 1, folderStart, nil
+	case FrameFolderList:
+		return folderStart, chunkStart, nil
+	case FrameChunk:
+		return chunkStart, s.entryCount, nil
+	default:
+		return 0, 0, nil
+	}
+}
+
+func (s *BundleStore) searchBlock(blockIdx uint64, targetTag byte, targetDigest []byte) (blockSearch, error) {
+	blkStart, blkEnd, data, err := s.loadBlock(blockIdx)
+	if err != nil {
+		return blockSearch{}, err
+	}
+	width := bundleEntryBytes(s.alg)
+	count := int(blkEnd - blkStart)
+	if count == 0 {
+		return blockSearch{kind: blockSearchMissing}, nil
+	}
+
+	// Fast boundary check against first and last entries in this block.
+	fTag, fDigest, fOff, fLen := decodeIndexEntry(s.alg, data[:width])
+	cmpFirst := compareEntryKey(fTag, fDigest, targetTag, targetDigest)
+	if cmpFirst > 0 {
+		return blockSearch{kind: blockSearchBefore, pos: blkStart}, nil
+	}
+	if cmpFirst == 0 {
+		if err := validateFrameBounds(s.alg, s.framesEnd, fTag, fOff, fLen); err != nil {
+			return blockSearch{}, err
+		}
+		return blockSearch{kind: blockSearchFound, pos: fOff, frameLen: fLen}, nil
+	}
+	if count == 1 {
+		return blockSearch{kind: blockSearchAfter, pos: blkEnd}, nil
+	}
+
+	lastStart := (count - 1) * width
+	lTag, lDigest, lOff, lLen := decodeIndexEntry(s.alg, data[lastStart:lastStart+width])
+	cmpLast := compareEntryKey(lTag, lDigest, targetTag, targetDigest)
+	if cmpLast < 0 {
+		return blockSearch{kind: blockSearchAfter, pos: blkEnd}, nil
+	}
+	if cmpLast == 0 {
+		if err := validateFrameBounds(s.alg, s.framesEnd, lTag, lOff, lLen); err != nil {
+			return blockSearch{}, err
+		}
+		return blockSearch{kind: blockSearchFound, pos: lOff, frameLen: lLen}, nil
+	}
+
+	// Target lies strictly within (first, last): binary search in memory.
+	lo := 1
+	hi := count - 1
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		slice := data[mid*width : (mid+1)*width]
+		eTag, eDigest, eOff, eLen := decodeIndexEntry(s.alg, slice)
+		cmp := compareEntryKey(eTag, eDigest, targetTag, targetDigest)
+		if cmp < 0 {
+			lo = mid + 1
+		} else if cmp > 0 {
+			hi = mid
+		} else {
+			if err := validateFrameBounds(s.alg, s.framesEnd, eTag, eOff, eLen); err != nil {
+				return blockSearch{}, err
+			}
+			return blockSearch{kind: blockSearchFound, pos: eOff, frameLen: eLen}, nil
+		}
+	}
+	return blockSearch{kind: blockSearchMissing}, nil
+}
+
+func (s *BundleStore) lookup(kind Stored, hash Hash) (uint64, uint32, bool, error) {
 	if hash.Alg() != s.alg {
+		return 0, 0, false, nil
+	}
+	if kind == StoredRecord {
+		if hash == s.root.Hash() {
+			return uint64(len(BundleMagic)), s.recordFrameLen, true, nil
+		}
 		return 0, 0, false, nil
 	}
 	targetTag := storedFrameTag(kind)
@@ -401,59 +656,109 @@ func (s *BundleStore) lookupLocked(kind Stored, hash Hash) (uint64, uint32, bool
 		return 0, 0, false, nil
 	}
 	targetDigest := hash.rawBytes()
-	width := bundleEntryBytes(s.alg)
-	var raw [maxBundleEntryBytes]byte
-	lo := uint64(0)
-	hi := s.entryCount
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		pos := s.indexOffset + mid*uint64(width)
-		if err := bundleSeekStart(s.reader, pos, "seek a bundle index"); err != nil {
-			return 0, 0, false, err
-		}
-		if err := bundleReadExact(s.reader, raw[:width], "read a bundle index entry"); err != nil {
-			return 0, 0, false, err
-		}
-		entryTag, entryDigest, frameOffset, frameLen := decodeIndexEntry(s.alg, raw[:width])
-		var cmp int
-		if entryTag < targetTag {
-			cmp = -1
-		} else if entryTag > targetTag {
-			cmp = 1
-		} else {
-			cmp = bytes.Compare(entryDigest, targetDigest)
-		}
-		if cmp < 0 {
-			lo = mid + 1
-		} else if cmp > 0 {
-			hi = mid
-		} else {
-			if err := validateFrameBounds(s.alg, s.framesEnd, entryTag, frameOffset, frameLen); err != nil {
+	lo, hi, err := s.tagBounds(targetTag)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if lo >= hi {
+		return 0, 0, false, nil
+	}
+
+	// Uniform-hash interpolation probe: cryptographic hashes are uniformly
+	// distributed across [lo, hi), so one probe (+ at most one adjacent
+	// block probe) hits the right 8 KiB block on honest bundles while
+	// falling back to strict O(log N) binary search on skewed inputs.
+	prefix := binary.BigEndian.Uint64(targetDigest[:8])
+	span := hi - lo
+	hi64, _ := bits.Mul64(prefix, span)
+	guess := lo + hi64
+	guessBlock := guess / s.entriesPerBlock
+	res, err := s.searchBlock(guessBlock, targetTag, targetDigest)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	switch res.kind {
+	case blockSearchFound:
+		return res.pos, res.frameLen, true, nil
+	case blockSearchMissing:
+		return 0, 0, false, nil
+	case blockSearchBefore:
+		hi = res.pos
+		if lo < hi && guessBlock > 0 {
+			adj, err := s.searchBlock(guessBlock-1, targetTag, targetDigest)
+			if err != nil {
 				return 0, 0, false, err
 			}
-			return frameOffset, frameLen, true, nil
+			switch adj.kind {
+			case blockSearchFound:
+				return adj.pos, adj.frameLen, true, nil
+			case blockSearchMissing:
+				return 0, 0, false, nil
+			case blockSearchBefore:
+				hi = adj.pos
+			case blockSearchAfter:
+				lo = max(lo, adj.pos)
+			}
+		}
+	case blockSearchAfter:
+		lo = res.pos
+		if lo < hi {
+			adj, err := s.searchBlock(guessBlock+1, targetTag, targetDigest)
+			if err != nil {
+				return 0, 0, false, err
+			}
+			switch adj.kind {
+			case blockSearchFound:
+				return adj.pos, adj.frameLen, true, nil
+			case blockSearchMissing:
+				return 0, 0, false, nil
+			case blockSearchBefore:
+				hi = min(hi, adj.pos)
+			case blockSearchAfter:
+				lo = adj.pos
+			}
+		}
+	}
+
+	// Guaranteed O(log(N / entriesPerBlock)) binary search fallback.
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		blockIdx := mid / s.entriesPerBlock
+		res, err := s.searchBlock(blockIdx, targetTag, targetDigest)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		switch res.kind {
+		case blockSearchFound:
+			return res.pos, res.frameLen, true, nil
+		case blockSearchMissing:
+			return 0, 0, false, nil
+		case blockSearchBefore:
+			hi = res.pos
+		case blockSearchAfter:
+			lo = res.pos
 		}
 	}
 	return 0, 0, false, nil
 }
 
-func (s *BundleStore) takeScratch() []byte {
-	s.scratchLock.Lock()
-	buf := s.scratch
-	s.scratch = nil
-	s.scratchLock.Unlock()
-	return buf
+func (s *BundleStore) takeScratch() *[]byte {
+	if p, ok := s.scratchPool.Get().(*[]byte); ok {
+		return p
+	}
+	return new([]byte)
 }
 
-func (s *BundleStore) returnScratch(buf []byte) {
-	if cap(buf) > MaxChunkBytes {
+func (s *BundleStore) returnScratch(p *[]byte) {
+	if p == nil {
 		return
 	}
-	s.scratchLock.Lock()
-	if cap(s.scratch) < cap(buf) {
-		s.scratch = buf[:0]
+	if cap(*p) > maxScratchBufBytes {
+		*p = nil
+		return
 	}
-	s.scratchLock.Unlock()
+	*p = (*p)[:0]
+	s.scratchPool.Put(p)
 }
 
 // Put refuses writes because a BundleStore is strictly read-only.
@@ -468,29 +773,28 @@ func (s *BundleStore) Remove(Stored, Hash) error {
 
 // Get reads the bytes stored under kind and hash from the bundle.
 func (s *BundleStore) Get(kind Stored, hash Hash) ([]byte, bool, error) {
-	s.lock.Lock()
-	defer s.lock.Unlock()
-	offset, frameLen, found, err := s.lookupLocked(kind, hash)
+	offset, frameLen, found, err := s.lookup(kind, hash)
 	if err != nil || !found {
 		return nil, false, err
 	}
-	pLen := payloadLen(kind, frameLen)
-	if pLen > uint64(maxInt) {
-		return nil, false, limitExceeded("a bundle frame", uint64(maxInt), pLen)
+	total := uint64(frameLen) + 4
+	if total > uint64(maxInt) {
+		return nil, false, limitExceeded("a bundle frame", uint64(maxInt), total)
 	}
-	buf := make([]byte, int(pLen))
-	if err := readFramePayload(s.reader, kind, offset, frameLen, buf); err != nil {
+	raw := make([]byte, int(total))
+	if err := s.readExactAt(offset, raw, "read a bundle frame"); err != nil {
 		return nil, false, err
 	}
-	return buf, true, nil
+	if err := checkFrameHeader(raw, kind, frameLen); err != nil {
+		return nil, false, err
+	}
+	return raw[headerSkip(kind):], true, nil
 }
 
 // Size reports the byte length of the object stored under kind and hash
 // without reading its payload.
 func (s *BundleStore) Size(kind Stored, hash Hash) (uint64, bool, error) {
-	s.lock.Lock()
-	defer s.lock.Unlock()
-	_, frameLen, found, err := s.lookupLocked(kind, hash)
+	_, frameLen, found, err := s.lookup(kind, hash)
 	if err != nil || !found {
 		return 0, false, err
 	}
@@ -506,34 +810,32 @@ func (s *BundleStore) Has(kind Stored, hash Hash) (bool, error) {
 // Lend reads the object stored under kind and hash into a reusable buffer and
 // lends it to with for the duration of the call.
 func (s *BundleStore) Lend(kind Stored, hash Hash, with func(bytes []byte) error) (bool, error) {
-	buf := s.takeScratch()
-	defer func() {
-		s.returnScratch(buf)
-	}()
-
-	s.lock.Lock()
-	offset, frameLen, found, err := s.lookupLocked(kind, hash)
+	offset, frameLen, found, err := s.lookup(kind, hash)
 	if err != nil || !found {
-		s.lock.Unlock()
 		return false, err
 	}
-	pLen := payloadLen(kind, frameLen)
-	if pLen > uint64(maxInt) {
-		s.lock.Unlock()
-		return false, limitExceeded("a bundle frame", uint64(maxInt), pLen)
+	total := uint64(frameLen) + 4
+	if total > uint64(maxInt) {
+		return false, limitExceeded("a bundle frame", uint64(maxInt), total)
 	}
-	length := int(pLen)
+	length := int(total)
+	holder := s.takeScratch()
+	buf := *holder
 	if cap(buf) < length {
 		buf = make([]byte, length)
 	} else {
 		buf = buf[:length]
 	}
-	err = readFramePayload(s.reader, kind, offset, frameLen, buf)
-	s.lock.Unlock()
-	if err != nil {
+	*holder = buf
+	defer s.returnScratch(holder)
+
+	if err := s.readExactAt(offset, buf, "read a bundle frame"); err != nil {
 		return false, err
 	}
-	return true, with(buf)
+	if err := checkFrameHeader(buf, kind, frameLen); err != nil {
+		return false, err
+	}
+	return true, with(buf[headerSkip(kind):length:length])
 }
 
 var (

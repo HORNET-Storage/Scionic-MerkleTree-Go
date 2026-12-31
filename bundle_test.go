@@ -1,9 +1,13 @@
 package scionic
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -356,6 +360,327 @@ func TestStreamingImportRejectsLyingBundleIndexOnEmptyAndPrePopulatedStores(t *t
 		}
 		if _, err := Import(dest, root, bytes.NewReader(badOffset)); !errors.Is(err, ErrInvalidData) {
 			t.Fatalf("%s shifted offset-1 (pre-populated store) = %v, want ErrInvalidData", alg, err)
+		}
+	}
+}
+
+// readSeekerOnly wraps an io.ReadSeeker without implementing io.ReaderAt so
+// tests can exercise BundleStore's mutex-locked seek-and-read fallback path.
+type readSeekerOnly struct {
+	r io.ReadSeeker
+}
+
+func (rs *readSeekerOnly) Read(p []byte) (int, error) {
+	return rs.r.Read(p)
+}
+
+func (rs *readSeekerOnly) Seek(offset int64, whence int) (int64, error) {
+	return rs.r.Seek(offset, whence)
+}
+
+// exactEOFReaderAt returns (len(p), io.EOF) whenever a positioned read ends at
+// exact EOF, and splits multi-byte reads to exercise io.ReaderAt looping.
+type exactEOFReaderAt struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (r *exactEOFReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off > int64(len(r.data)) {
+		return 0, io.EOF
+	}
+	avail := r.data[off:]
+	if len(avail) == 0 {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(avail) < len(p) {
+		n := copy(p, avail)
+		return n, io.EOF
+	}
+	if len(avail) == len(p) {
+		// Contract: returning n == len(p) with err == io.EOF is a complete read.
+		n := copy(p, avail)
+		return n, io.EOF
+	}
+	// Return a partial chunk with nil error to test the ReadAt loop as well.
+	step := min(len(p), 37)
+	n := copy(p[:step], avail)
+	return n, nil
+}
+
+func TestBundleStoreHandlesManyTinyFilesAcrossBlocksAndParallelVerify(t *testing.T) {
+	tempDir := t.TempDir()
+
+	for _, cfg := range []struct {
+		alg       HashAlg
+		fileCount int
+	}{
+		{HashAlgSHA256, 1200},
+		{HashAlgSHA3_512, 400},
+	} {
+		source := NewMemoryStore()
+		builder := must[*Builder](t)(NewBuilderWithHash(source, FastCDCV1, cfg.alg))
+		entries := make([]Entry, 0, cfg.fileCount)
+		for i := range cfg.fileCount {
+			content := fmt.Sprintf("tiny-file-%s-%05d-payload", cfg.alg.Name(), i)
+			target := must[Target](t)(builder.FileFromBytes([]byte(content)))
+			entries = append(entries, plainEntry(t, fmt.Sprintf("f%05d.txt", i), target))
+		}
+		top := must[Target](t)(builder.Folder(entries))
+		root := must[Root](t)(builder.Finish(top, ExtraData{}))
+
+		path := filepath.Join(tempDir, fmt.Sprintf("many-%s.bundle", cfg.alg.Name()))
+		outFile := must[*os.File](t)(os.Create(path))
+		bw := bufio.NewWriter(outFile)
+		if err := Export(source, root, bw); err != nil {
+			_ = outFile.Close()
+			t.Fatal(err)
+		}
+		if err := bw.Flush(); err != nil {
+			_ = outFile.Close()
+			t.Fatal(err)
+		}
+		if err := outFile.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		raw := must[[]byte](t)(os.ReadFile(path))
+
+		fileStore := must[*BundleStore](t)(OpenBundleStore(path))
+		defer fileStore.Close()
+		if fileStore.readerAt == nil {
+			t.Fatalf("%s: expected OpenBundleStore to use io.ReaderAt", cfg.alg)
+		}
+
+		memStore := must[*BundleStore](t)(NewBundleStore(bytes.NewReader(raw)))
+		if memStore.readerAt == nil {
+			t.Fatalf("%s: expected bytes.Reader BundleStore to use io.ReaderAt", cfg.alg)
+		}
+
+		seekOnly := &readSeekerOnly{r: bytes.NewReader(raw)}
+		if _, ok := any(seekOnly).(io.ReaderAt); ok {
+			t.Fatal("readSeekerOnly unexpectedly implements io.ReaderAt")
+		}
+		seekStore := must[*BundleStore](t)(NewBundleStore(seekOnly))
+		if seekStore.readerAt != nil {
+			t.Fatalf("%s: expected readSeekerOnly BundleStore to use mutex fallback", cfg.alg)
+		}
+
+		var baseline *Summary
+		for _, tc := range []struct {
+			name  string
+			store *BundleStore
+		}{
+			{"file-ReaderAt", fileStore},
+			{"mem-ReaderAt", memStore},
+			{"seek-MutexFallback", seekStore},
+		} {
+			wantMinEntries := uint64(1 + 1 + cfg.fileCount*2)
+			if tc.store.EntryCount() < wantMinEntries {
+				t.Fatalf("%s/%s: entry count = %d, want >= %d", cfg.alg, tc.name, tc.store.EntryCount(), wantMinEntries)
+			}
+
+			summary := must[*Summary](t)(VerifyWith(tc.store, root, VerifyOptions{Workers: 0}))
+			if summary.Files != uint64(cfg.fileCount) {
+				t.Fatalf("%s/%s: verified files = %d, want %d", cfg.alg, tc.name, summary.Files, cfg.fileCount)
+			}
+			if baseline == nil {
+				baseline = summary
+			} else if !sameSummary(summary, baseline) {
+				t.Fatalf("%s/%s: summary mismatch vs file-ReaderAt", cfg.alg, tc.name)
+			}
+
+			// Spot-check random lookups, whole-file reads, Lend, Size, Has, and missing keys.
+			for _, idx := range []int{0, 1, cfg.fileCount / 3, cfg.fileCount / 2, cfg.fileCount - 1} {
+				name := fmt.Sprintf("f%05d.txt", idx)
+				found, ok, err := Lookup(tc.store, root, name)
+				if err != nil || !ok {
+					t.Fatalf("%s/%s: Lookup(%s) = (%v, %v)", cfg.alg, tc.name, name, ok, err)
+				}
+				want := []byte(fmt.Sprintf("tiny-file-%s-%05d-payload", cfg.alg.Name(), idx))
+				got := must[[]byte](t)(ReadFileBytes(tc.store, found.Target()))
+				if !bytes.Equal(got, want) {
+					t.Fatalf("%s/%s: content mismatch for %s", cfg.alg, tc.name, name)
+				}
+				size, held, err := tc.store.Size(StoredFileList, found.Hash())
+				if err != nil || !held || size == 0 {
+					t.Fatalf("%s/%s: Size(file %s) = (%d, %v, %v)", cfg.alg, tc.name, name, size, held, err)
+				}
+			}
+
+			missing := HashOf(cfg.alg, []byte("definitely-not-in-bundle"))
+			for _, kind := range []Stored{StoredChunk, StoredFileList, StoredFolderList, StoredRecord} {
+				if held, err := tc.store.Has(kind, missing); err != nil || held {
+					t.Fatalf("%s/%s: Has(%v, missing) = (%v, %v), want (false, nil)", cfg.alg, tc.name, kind, held, err)
+				}
+				if got, held, err := tc.store.Get(kind, missing); err != nil || held || got != nil {
+					t.Fatalf("%s/%s: Get(%v, missing) = (%v, %v, %v), want (nil, false, nil)", cfg.alg, tc.name, kind, got, held, err)
+				}
+			}
+			if held, err := tc.store.Has(StoredRecord, root.Hash()); err != nil || !held {
+				t.Fatalf("%s/%s: Has(StoredRecord, root) = (%v, %v), want (true, nil)", cfg.alg, tc.name, held, err)
+			}
+		}
+
+		// Verify concurrent Close() is idempotent and race-free.
+		if err := fileStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := fileStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBundleStoreSkewedIndexBinaryFallback(t *testing.T) {
+	// Construct a synthetic valid SCIONIC\x02 bundle with 600 Chunk entries
+	// whose digests are heavily skewed near 0x0000... (with one at 0xfe...)
+	// so uniform interpolation probes miss and exercise binary fallback
+	// across multiple 8 KiB index blocks.
+	mem := NewMemoryStore()
+	builder := must[*Builder](t)(NewBuilderWithHash(mem, FastCDCV1, HashAlgSHA256))
+	empty := must[Target](t)(builder.FileFromBytes(nil))
+	root := must[Root](t)(builder.Finish(empty, ExtraData{}))
+	recBytes, ok, err := mem.Get(StoredRecord, root.Hash())
+	if err != nil || !ok {
+		t.Fatalf("get record: ok=%v err=%v", ok, err)
+	}
+
+	var raw []byte
+	raw = append(raw, BundleMagic...)
+	recOff := uint64(len(raw))
+	recLen := uint32(len(recBytes))
+	raw = binary.BigEndian.AppendUint32(raw, recLen)
+	raw = append(raw, recBytes...)
+
+	type synthEntry struct {
+		tag      byte
+		digest   [32]byte
+		offset   uint64
+		frameLen uint32
+	}
+	const chunkCount = 600
+	entries := make([]synthEntry, 0, 1+chunkCount)
+	var recDigest [32]byte
+	rootHash := root.Hash()
+	copy(recDigest[:], rootHash.rawBytes())
+	entries = append(entries, synthEntry{
+		tag:      byte(FrameRecord),
+		digest:   recDigest,
+		offset:   recOff,
+		frameLen: recLen,
+	})
+
+	for i := uint32(0); i < chunkCount; i++ {
+		off := uint64(len(raw))
+		var payload [4]byte
+		binary.BigEndian.PutUint32(payload[:], i)
+		frameLen := uint32(1 + len(payload))
+		raw = binary.BigEndian.AppendUint32(raw, frameLen)
+		raw = append(raw, byte(FrameChunk))
+		raw = append(raw, payload[:]...)
+
+		var digest [32]byte
+		if i == chunkCount-1 {
+			digest[0] = 0xfe
+		}
+		binary.BigEndian.PutUint32(digest[28:32], i*2+1)
+		entries = append(entries, synthEntry{
+			tag:      byte(FrameChunk),
+			digest:   digest,
+			offset:   off,
+			frameLen: frameLen,
+		})
+	}
+
+	// End-of-frames sentinel + entry_count + sorted index + 28-byte trailer.
+	raw = binary.BigEndian.AppendUint32(raw, 0)
+	entryCount := uint64(len(entries))
+	raw = binary.BigEndian.AppendUint64(raw, entryCount)
+	indexOffset := uint64(len(raw))
+	for _, e := range entries {
+		raw = append(raw, e.tag)
+		raw = append(raw, e.digest[:]...)
+		raw = binary.BigEndian.AppendUint64(raw, e.offset)
+		raw = binary.BigEndian.AppendUint32(raw, e.frameLen)
+	}
+	raw = append(raw, HashAlgSHA256.Code(), 0, 0, 0)
+	raw = binary.BigEndian.AppendUint64(raw, entryCount)
+	raw = binary.BigEndian.AppendUint64(raw, indexOffset)
+	raw = append(raw, BundleIndexMagic...)
+
+	for _, tc := range []struct {
+		name   string
+		reader io.ReadSeeker
+	}{
+		{"bytes.Reader", bytes.NewReader(raw)},
+		{"exactEOFReaderAt", &exactEOFReaderAt{Reader: bytes.NewReader(raw), data: raw}},
+		{"readSeekerOnly", &readSeekerOnly{r: bytes.NewReader(raw)}},
+	} {
+		bs := must[*BundleStore](t)(NewBundleStore(tc.reader))
+		for i, e := range entries[1:] {
+			var wantPayload [4]byte
+			binary.BigEndian.PutUint32(wantPayload[:], uint32(i))
+			h := HashFromSHA256(e.digest)
+			got, held, err := bs.Get(StoredChunk, h)
+			if err != nil || !held {
+				t.Fatalf("%s: Get(entry %d) = (%v, %v), want found", tc.name, i, held, err)
+			}
+			if !bytes.Equal(got, wantPayload[:]) {
+				t.Fatalf("%s: Get(entry %d) payload = %x, want %x", tc.name, i, got, wantPayload)
+			}
+			var lentPayload []byte
+			held, err = bs.Lend(StoredChunk, h, func(b []byte) error {
+				lentPayload = slices.Clone(b)
+				return nil
+			})
+			if err != nil || !held || !bytes.Equal(lentPayload, wantPayload[:]) {
+				t.Fatalf("%s: Lend(entry %d) = (%x, %v, %v), want %x", tc.name, i, lentPayload, held, err, wantPayload)
+			}
+
+			// Adjacent absent key (even number immediately below odd key).
+			absent := e.digest
+			v := binary.BigEndian.Uint32(absent[28:32]) - 1
+			binary.BigEndian.PutUint32(absent[28:32], v)
+			hAbsent := HashFromSHA256(absent)
+			if got, held, err := bs.Get(StoredChunk, hAbsent); err != nil || held || got != nil {
+				t.Fatalf("%s: Get(adjacent absent %d) = (%v, %v, %v), want (nil, false, nil)", tc.name, i, got, held, err)
+			}
+		}
+
+		// Boundary and large-gap absent keys (below all, above all, and in gap before 0xfe...).
+		var loMissing, hiMissing, gapMissing [32]byte
+		for i := range hiMissing {
+			hiMissing[i] = 0xff
+		}
+		gapMissing[0] = 0xfd
+		for _, digest := range [][32]byte{loMissing, hiMissing, gapMissing} {
+			h := HashFromSHA256(digest)
+			if got, held, err := bs.Get(StoredChunk, h); err != nil || held || got != nil {
+				t.Fatalf("%s: Get(absent %x) = (%v, %v, %v), want (nil, false, nil)", tc.name, digest[:4], got, held, err)
+			}
+		}
+
+		// Verify exact-EOF readExactAt contract and offset overflow rejection directly.
+		var tail [BundleTrailerBytes]byte
+		if err := bs.readExactAt(uint64(len(raw)-BundleTrailerBytes), tail[:], "read exact EOF"); err != nil {
+			t.Fatalf("%s: exact-EOF readExactAt failed: %v", tc.name, err)
+		}
+		if string(tail[20:28]) != BundleIndexMagic {
+			t.Fatalf("%s: exact-EOF trailer magic mismatch: %q", tc.name, tail[20:28])
+		}
+		var pastEOF [BundleTrailerBytes + 1]byte
+		if err := bs.readExactAt(uint64(len(raw)-BundleTrailerBytes), pastEOF[:], "read past EOF"); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s: past-EOF readExactAt = %v, want ErrInvalidData", tc.name, err)
+		}
+		if err := bs.readExactAt(math.MaxInt64+1, tail[:1], "overflow start"); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s: overflow-start readExactAt = %v, want ErrInvalidData", tc.name, err)
+		}
+		if err := bs.readExactAt(math.MaxInt64, tail[:1], "overflow end"); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s: overflow-end readExactAt = %v, want ErrInvalidData", tc.name, err)
 		}
 	}
 }
