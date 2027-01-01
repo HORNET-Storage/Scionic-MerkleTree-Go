@@ -564,15 +564,28 @@ func (i *Intake) drain() error {
 	for len(i.pending) > 0 {
 		target := i.pending[len(i.pending)-1]
 		i.pending = i.pending[:len(i.pending)-1]
+		kind := StoredFileList
 		if target.Kind == KindFolder {
-			kept, found, err := i.store.Get(StoredFolderList, target.Hash)
+			kind = StoredFolderList
+		}
+		if i.record != nil {
+			size, ok, err := storeSize(i.store, kind, target.Hash)
 			if err != nil {
 				return err
 			}
-			if !found {
-				i.want(target)
-				continue
+			if ok && size > i.record.Totals().ListBytes {
+				return totalsMismatch("list bytes", i.record.Totals().ListBytes, addSaturating(i.counted.ListBytes, size))
 			}
+		}
+		kept, found, err := i.store.Get(kind, target.Hash)
+		if err != nil {
+			return err
+		}
+		if !found {
+			i.want(target)
+			continue
+		}
+		if target.Kind == KindFolder {
 			list, err := DecodeFolderList(target.Alg(), kept)
 			if err != nil || list.Hash() != target.Hash {
 				if err := i.damaged(StoredFolderList, target.Hash, "a stored folder's list"); err != nil {
@@ -584,14 +597,6 @@ func (i *Intake) drain() error {
 			if err := i.admitFolder(list); err != nil {
 				return err
 			}
-			continue
-		}
-		kept, found, err := i.store.Get(StoredFileList, target.Hash)
-		if err != nil {
-			return err
-		}
-		if !found {
-			i.want(target)
 			continue
 		}
 		list, err := DecodeFileList(target.Alg(), kept)

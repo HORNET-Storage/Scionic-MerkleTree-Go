@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -399,5 +401,156 @@ func TestDiffBoundsChangeBytesAndMemoizesRepeatedFolderPairs(t *testing.T) {
 	// Byte cap triggers before RAM can explode, even when count limit is 1,000,000.
 	if _, err := Diff(store, oldRoot, newRoot); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("Diff over 64 MiB byte cap = %v, want ErrLimitExceeded", err)
+	}
+}
+
+type leafReadCounterStore struct {
+	*MemoryStore
+	watch Hash
+	reads atomic.Int64
+}
+
+func (s *leafReadCounterStore) Get(kind Stored, hash Hash) ([]byte, bool, error) {
+	if kind == StoredFolderList && hash == s.watch {
+		s.reads.Add(1)
+	}
+	return s.MemoryStore.Get(kind, hash)
+}
+
+func TestDiffBoundsDepthAndEvictsFullPairCache(t *testing.T) {
+	store := NewMemoryStore()
+	fixed := smallChunks(t)
+	builder := NewBuilder(store, fixed)
+
+	// Part A: Depth boundary (MaxFolderDepth allowed, MaxFolderDepth+1 refused)
+	// and wide fan-out with long names.
+	fOld := must[Target](t)(builder.FileFromBytes([]byte("old")))
+	fNew := must[Target](t)(builder.FileFromBytes([]byte("new")))
+	curOld := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "leaf", fOld)}))
+	curNew := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "leaf", fNew)}))
+	for range MaxFolderDepth - 1 {
+		curOld = must[Target](t)(builder.Folder([]Entry{plainEntry(t, "d", curOld)}))
+		curNew = must[Target](t)(builder.Folder([]Entry{plainEntry(t, "d", curNew)}))
+	}
+	exactOld := must[Root](t)(builder.Finish(curOld, ExtraData{}))
+	exactNew := must[Root](t)(builder.Finish(curNew, ExtraData{}))
+	changes := must[[]Change](t)(Diff(store, exactOld, exactNew))
+	wantPath := strings.Repeat("d/", MaxFolderDepth-1) + "leaf"
+	if len(changes) != 1 || changes[0].Path != wantPath || changes[0].Kind != ChangeChanged {
+		t.Fatalf("depth %d diff = %+v, want 1 change at %q", MaxFolderDepth, changes, wantPath)
+	}
+
+	// One deeper level (depth MaxFolderDepth+1) exceeds MaxFolderDepth even if
+	// stored directly in unverified records.
+	tooDeepOldList := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "d", curOld)}))
+	tooDeepNewList := must[*FolderList](t)(NewFolderList(HashAlgSHA256, []Entry{plainEntry(t, "d", curNew)}))
+	_ = store.Put(StoredFolderList, tooDeepOldList.Hash(), tooDeepOldList.Encode())
+	_ = store.Put(StoredFolderList, tooDeepNewList.Hash(), tooDeepNewList.Encode())
+	deepOldRec := must[*Record](t)(NewRecord(tooDeepOldList.Target(), Totals{}, fixed, ExtraData{}))
+	deepNewRec := must[*Record](t)(NewRecord(tooDeepNewList.Target(), Totals{}, fixed, ExtraData{}))
+	_ = store.Put(StoredRecord, deepOldRec.Root().Hash(), deepOldRec.Encode())
+	_ = store.Put(StoredRecord, deepNewRec.Root().Hash(), deepNewRec.Encode())
+	var told *Error
+	if _, err := Diff(store, deepOldRec.Root(), deepNewRec.Root()); !errors.Is(err, ErrTooDeep) || !errors.As(err, &told) || told.Limit != MaxFolderDepth {
+		t.Fatalf("depth %d diff = %v, want ErrTooDeep(Limit=%d)", MaxFolderDepth+1, err, MaxFolderDepth)
+	}
+
+	// Wide fan-out with 200-byte names: DiffWithin stops early and full Diff
+	// yields every path cleanly using the single reusable path buffer.
+	wideLeafOld := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "x", fOld)}))
+	wideLeafNew := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "x", fNew)}))
+	pad := strings.Repeat("p", 196)
+	wideOldEntries := make([]Entry, 256)
+	wideNewEntries := make([]Entry, 256)
+	for i := range 256 {
+		name := fmt.Sprintf("%04d%s", i, pad)
+		wideOldEntries[i] = plainEntry(t, name, wideLeafOld)
+		wideNewEntries[i] = plainEntry(t, name, wideLeafNew)
+	}
+	wideOldRoot := must[Root](t)(builder.Finish(must[Target](t)(builder.Folder(wideOldEntries)), ExtraData{}))
+	wideNewRoot := must[Root](t)(builder.Finish(must[Target](t)(builder.Folder(wideNewEntries)), ExtraData{}))
+	if _, err := DiffWithin(store, wideOldRoot, wideNewRoot, 5); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("wide DiffWithin(5) = %v, want ErrLimitExceeded", err)
+	}
+	wideChanges := must[[]Change](t)(Diff(store, wideOldRoot, wideNewRoot))
+	if len(wideChanges) != 256 || wideChanges[0].Path != "0000"+pad+"/x" || wideChanges[255].Path != "0255"+pad+"/x" {
+		t.Fatalf("wide diff returned %d changes (first=%q last=%q)", len(wideChanges), wideChanges[0].Path, wideChanges[len(wideChanges)-1].Path)
+	}
+
+	// Part B: Fill pairCache to exact 64 MiB (maxPairCacheBytes) while staying
+	// under maxDiffBytes, then traverse thousands of references to one repeated
+	// child pair. Because pairCache clears when full instead of freezing, the
+	// repeated child pair is read from the store once rather than per reference.
+	var bigExtra ExtraData
+	val := bytes.Repeat([]byte{'v'}, MaxExtraValueBytes)
+	for i := range MaxExtraValues {
+		key := fmt.Sprintf("k%02d%s", i, strings.Repeat("x", MaxExtraNameBytes-3))
+		bigExtra = must[ExtraData](t)(bigExtra.With(key, val))
+	}
+	emptyFile := must[Target](t)(builder.FileFromBytes(nil))
+	emptyFolder := must[Target](t)(builder.Folder(nil))
+
+	const fillerCount = 900
+	filler1Entries := make([]Entry, fillerCount)
+	filler2Entries := make([]Entry, fillerCount)
+	for i := range fillerCount {
+		filler1Entries[i] = must[Entry](t)(NewEntry(fmt.Sprintf("a%03d", i), emptyFile, bigExtra))
+		filler2Entries[i] = must[Entry](t)(NewEntry(fmt.Sprintf("b%03d", i), emptyFile, bigExtra))
+	}
+	filler1 := must[Target](t)(builder.Folder(filler1Entries))
+	filler2 := must[Target](t)(builder.Folder(filler2Entries))
+
+	topApprox := uint64(3 * (1 + 160)) // subfolders "a", "b", "c"
+	fillerApprox := uint64(fillerCount) * uint64(filler1Entries[0].EncodedLen())
+	used := topApprox + 2*fillerApprox
+	if used >= maxPairCacheBytes {
+		t.Fatalf("filler setup exceeded maxPairCacheBytes: %d >= %d", used, maxPairCacheBytes)
+	}
+	rem := maxPairCacheBytes - used
+
+	// Size fan's subfolders so pairCacheBytes lands at exactly maxPairCacheBytes
+	// before descending into the repeated child pair (leafOld, emptyFolder).
+	const baseSubCost = 5 + 160 // 5-byte name + 160 overhead per childPair
+	fanCount := int(rem / baseSubCost)
+	extraNamePad := int(rem % baseSubCost)
+	if fanCount < 1000 {
+		t.Fatalf("expected large fanCount, got %d", fanCount)
+	}
+
+	leafOld := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "x", emptyFile)}))
+	fanOldEntries := make([]Entry, fanCount)
+	fanNewEntries := make([]Entry, fanCount)
+	for i := range fanCount {
+		name := fmt.Sprintf("%05d", i)
+		if i == fanCount-1 {
+			name += strings.Repeat("z", extraNamePad)
+		}
+		fanOldEntries[i] = plainEntry(t, name, leafOld)
+		fanNewEntries[i] = plainEntry(t, name, emptyFolder)
+	}
+	fanOld := must[Target](t)(builder.Folder(fanOldEntries))
+	fanNew := must[Target](t)(builder.Folder(fanNewEntries))
+
+	cacheOldTop := must[Target](t)(builder.Folder([]Entry{
+		plainEntry(t, "a", emptyFolder),
+		plainEntry(t, "b", emptyFolder),
+		plainEntry(t, "c", fanOld),
+	}))
+	cacheNewTop := must[Target](t)(builder.Folder([]Entry{
+		plainEntry(t, "a", filler1),
+		plainEntry(t, "b", filler2),
+		plainEntry(t, "c", fanNew),
+	}))
+	cacheOldRoot := must[Root](t)(builder.Finish(cacheOldTop, ExtraData{}))
+	cacheNewRoot := must[Root](t)(builder.Finish(cacheNewTop, ExtraData{}))
+
+	counting := &leafReadCounterStore{MemoryStore: store, watch: leafOld.Hash}
+	evictChanges := must[[]Change](t)(Diff(counting, cacheOldRoot, cacheNewRoot))
+	wantTotal := 2*fillerCount + fanCount
+	if len(evictChanges) != wantTotal {
+		t.Fatalf("eviction diff returned %d changes, want %d", len(evictChanges), wantTotal)
+	}
+	if reads := counting.reads.Load(); reads != 1 {
+		t.Fatalf("repeated child pair read %d times after 64 MiB cache fill, want 1", reads)
 	}
 }

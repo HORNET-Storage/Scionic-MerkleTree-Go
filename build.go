@@ -217,8 +217,14 @@ func (b *Builder) keepList(items []ChunkRef) (Target, error) {
 }
 
 // Folder keeps the folder with these entries, and says what it is. The
-// entries may come in any order. Two entries with one name are an error.
+// entries may come in any order. Two entries with one name are an error, and so
+// is an entry that carries a reserved scionic.* name.
 func (b *Builder) Folder(entries []Entry) (Target, error) {
+	for _, entry := range entries {
+		if err := entry.extra.checkNoReserved(); err != nil {
+			return Target{}, err
+		}
+	}
 	sorted := slices.Clone(entries)
 	slices.SortStableFunc(sorted, func(left, right Entry) int { return strings.Compare(left.name, right.name) })
 	list, err := newFolderList(b.alg, sorted)

@@ -235,57 +235,72 @@ func findChanges(store Store, old, new Root, most int) ([]Change, error) {
 	type pairKey struct {
 		old, new Target
 	}
-	type pair struct {
-		old, new Target
-		prefix   string
-		depth    int
+	// The pairs on the way down to the one that is compared, each with how
+	// many of its subfolders were entered and how long the path to it is. Only
+	// one path is held, however many subfolders are still to come.
+	type onTheWay struct {
+		pair    *pairDiff
+		entered int
+		length  int
 	}
 	var changes []Change
 	var changeBytes uint64
 	pairCache := make(map[pairKey]*pairDiff)
 	var pairCacheBytes uint64
-	pending := []pair{{old: oldRecord.Top(), new: newRecord.Top(), depth: 1}}
-	for len(pending) > 0 {
-		folders := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if len(changes) > most {
-			return nil, tooMany(most, len(changes))
-		}
-		if folders.depth > MaxFolderDepth {
-			return nil, &Error{kind: kindTooDeep, Limit: MaxFolderDepth}
-		}
-		key := pairKey{old: folders.old, new: folders.new}
-		computed, cached := pairCache[key]
-		if !cached {
-			computed, err = diffFolderPair(store, folders.old, folders.new)
-			if err != nil {
-				return nil, err
-			}
-			nextCache := addSaturating(pairCacheBytes, max(computed.approxBytes, 128))
-			if nextCache <= maxPairCacheBytes {
-				pairCacheBytes = nextCache
-				pairCache[key] = computed
-			}
-		}
-		for _, item := range computed.local {
-			path := folders.prefix + item.name()
-			changeBytes = addSaturating(addSaturating(changeBytes, uint64(len(path))), item.entryBytes())
-			if changeBytes > maxDiffBytes {
-				return nil, tooManyBytes(changeBytes)
-			}
-			changes = append(changes, Change{Kind: item.kind, Path: path, Old: item.old, New: item.new})
+	var way []onTheWay
+	var path []byte
+	next, more := pairKey{old: oldRecord.Top(), new: newRecord.Top()}, true
+	for more || len(way) > 0 {
+		if more {
+			more = false
 			if len(changes) > most {
 				return nil, tooMany(most, len(changes))
 			}
+			if len(way) >= MaxFolderDepth {
+				return nil, &Error{kind: kindTooDeep, Limit: MaxFolderDepth}
+			}
+			computed, cached := pairCache[next]
+			if !cached {
+				computed, err = diffFolderPair(store, next.old, next.new)
+				if err != nil {
+					return nil, err
+				}
+				if bytes := max(computed.approxBytes, 128); bytes <= maxPairCacheBytes {
+					if pairCacheBytes+bytes > maxPairCacheBytes {
+						// Full: what was kept makes room, so that a pair that
+						// comes again from here on is read once more, not each
+						// time.
+						clear(pairCache)
+						pairCacheBytes = 0
+					}
+					pairCacheBytes += bytes
+					pairCache[next] = computed
+				}
+			}
+			for _, item := range computed.local {
+				path := string(path) + item.name()
+				changeBytes = addSaturating(addSaturating(changeBytes, uint64(len(path))), item.entryBytes())
+				if changeBytes > maxDiffBytes {
+					return nil, tooManyBytes(changeBytes)
+				}
+				changes = append(changes, Change{Kind: item.kind, Path: path, Old: item.old, New: item.new})
+				if len(changes) > most {
+					return nil, tooMany(most, len(changes))
+				}
+			}
+			way = append(way, onTheWay{pair: computed, length: len(path)})
 		}
-		for _, child := range computed.subfolders {
-			pending = append(pending, pair{
-				old:    child.oldChild,
-				new:    child.newChild,
-				prefix: folders.prefix + child.name + "/",
-				depth:  folders.depth + 1,
-			})
+		last := &way[len(way)-1]
+		path = path[:last.length]
+		if last.entered == len(last.pair.subfolders) {
+			last.pair = nil
+			way = way[:len(way)-1]
+			continue
 		}
+		child := last.pair.subfolders[last.entered]
+		last.entered++
+		path = append(append(path, child.name...), '/')
+		next, more = pairKey{old: child.oldChild, new: child.newChild}, true
 	}
 	slices.SortStableFunc(changes, func(left, right Change) int { return strings.Compare(left.Path, right.Path) })
 	return changes, nil

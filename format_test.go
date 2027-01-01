@@ -1114,6 +1114,40 @@ func TestReservedScionicExtraPrefixRefusedByBuildersAndAcceptedByReaders(t *test
 	if _, err := builder.Finish(top, decoded); !errors.Is(err, ErrInvalidData) {
 		t.Fatalf("Builder.Finish with decoded scionic.* = %v, want ErrInvalidData", err)
 	}
+
+	// Nor is an entry that was read from a tree with such a key written into a
+	// new folder. Reading it loses nothing, and verify/export/import keep it
+	// intact.
+	carrying := joined([]byte{2}, be64(0), top.Hash.Bytes(), be16(1), []byte("a"), raw)
+	list, err := DecodeFolderList(HashAlgSHA256, carrying)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(list.Encode(), carrying) {
+		t.Fatal("reading a folder's list lost something")
+	}
+	if _, err := builder.Folder(list.Entries()); !errors.Is(err, ErrInvalidData) {
+		t.Fatalf("Builder.Folder with an entry that carries scionic.* = %v, want ErrInvalidData", err)
+	}
+	if err := store.Put(StoredFolderList, list.Hash(), carrying); err != nil {
+		t.Fatal(err)
+	}
+	rec := must[*Record](t)(NewRecord(list.Target(), Totals{ListBytes: list.EncodedLen()}, FastCDCV1, ExtraData{}))
+	recRoot := rec.Root()
+	if err := store.Put(StoredRecord, recRoot.Hash(), rec.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	must[*Summary](t)(Verify(store, recRoot))
+	var bundle bytes.Buffer
+	if err := Export(store, recRoot, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	imported := NewMemoryStore()
+	must[*Summary](t)(Import(imported, recRoot, bytes.NewReader(bundle.Bytes())))
+	gotBytes, found, err := imported.Get(StoredFolderList, list.Hash())
+	if err != nil || !found || !bytes.Equal(gotBytes, carrying) {
+		t.Fatalf("exported/imported folder list with scionic.* changed: found=%v err=%v", found, err)
+	}
 }
 
 func TestChunkingAndJSONMarshalingRules(t *testing.T) {

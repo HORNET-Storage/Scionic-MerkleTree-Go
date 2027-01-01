@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -681,6 +682,355 @@ func TestBundleStoreSkewedIndexBinaryFallback(t *testing.T) {
 		}
 		if err := bs.readExactAt(math.MaxInt64, tail[:1], "overflow end"); !errors.Is(err, ErrInvalidData) {
 			t.Fatalf("%s: overflow-end readExactAt = %v, want ErrInvalidData", tc.name, err)
+		}
+	}
+}
+
+// guardedRangeReader records if any Read or ReadAt touches a forbidden byte
+// range, proving oversized bundle frames are refused before their bytes are read.
+type guardedRangeReader struct {
+	*bytes.Reader
+	forbidStart int64
+	forbidEnd   int64
+	touched     atomic.Bool
+}
+
+func (g *guardedRangeReader) check(start, length int64) {
+	if length <= 0 {
+		return
+	}
+	end := start + length
+	if start < g.forbidEnd && end > g.forbidStart {
+		g.touched.Store(true)
+	}
+}
+
+func (g *guardedRangeReader) ReadAt(p []byte, off int64) (int, error) {
+	g.check(off, int64(len(p)))
+	return g.Reader.ReadAt(p, off)
+}
+
+func (g *guardedRangeReader) Read(p []byte) (int, error) {
+	pos, _ := g.Reader.Seek(0, io.SeekCurrent)
+	g.check(pos, int64(len(p)))
+	return g.Reader.Read(p)
+}
+
+// noListReadStore implements Store + StoreSize and counts Get calls on lists.
+type noListReadStore struct {
+	*MemoryStore
+	listGets atomic.Int64
+}
+
+func (s *noListReadStore) Get(kind Stored, hash Hash) ([]byte, bool, error) {
+	if kind == StoredFolderList || kind == StoredFileList {
+		s.listGets.Add(1)
+	}
+	return s.MemoryStore.Get(kind, hash)
+}
+
+func TestBundleStoreAndIntakeRejectOversizedListWithoutReadingOrDeleting(t *testing.T) {
+	// Overflow-safe bound check on maxFrameLen for uint64 max listBytes.
+	if maxLen, bounded := maxFrameLen(HashAlgSHA256, byte(FrameFolderList), math.MaxUint64); !bounded || maxLen != math.MaxUint64 {
+		t.Fatalf("maxFrameLen(MaxUint64) = (%d, %v), want (MaxUint64, true)", maxLen, bounded)
+	}
+
+	// Part A: BundleStore refuses list index entries longer than record.Totals().ListBytes + 1
+	// without reading the frame bytes.
+	mem := NewMemoryStore()
+	fixed := smallChunks(t)
+	builder := NewBuilder(mem, fixed)
+	oneFile := must[Target](t)(builder.FileFromBytes([]byte("hello")))
+	root := must[Root](t)(builder.Finish(oneFile, ExtraData{}))
+	recBytes, ok, err := mem.Get(StoredRecord, root.Hash())
+	if err != nil || !ok {
+		t.Fatalf("get record: ok=%v err=%v", ok, err)
+	}
+	rec := must[*Record](t)(DecodeRecord(recBytes))
+	listBytes := rec.Totals().ListBytes // 36 bytes for one SHA-256 ChunkRef.
+	if listBytes != 36 {
+		t.Fatalf("listBytes = %d, want 36", listBytes)
+	}
+
+	var raw []byte
+	raw = append(raw, BundleMagic...)
+	recOff := uint64(len(raw))
+	recLen := uint32(len(recBytes))
+	raw = binary.BigEndian.AppendUint32(raw, recLen)
+	raw = append(raw, recBytes...)
+
+	// Frame at exact allowed bound (listBytes + 1 = 37).
+	exactOff := uint64(len(raw))
+	exactLen := uint32(listBytes + 1)
+	raw = binary.BigEndian.AppendUint32(raw, exactLen)
+	raw = append(raw, byte(FrameFileList))
+	raw = append(raw, bytes.Repeat([]byte{0x11}, int(listBytes))...)
+
+	// Oversized frames (listBytes + 2 = 38) inside a forbidden read range.
+	forbidStart := int64(len(raw))
+	overFileOff := uint64(len(raw))
+	overLen := uint32(listBytes + 2)
+	raw = binary.BigEndian.AppendUint32(raw, overLen)
+	raw = append(raw, byte(FrameFileList))
+	raw = append(raw, bytes.Repeat([]byte{0x22}, int(listBytes+1))...)
+
+	overFolderOff := uint64(len(raw))
+	raw = binary.BigEndian.AppendUint32(raw, overLen)
+	raw = append(raw, byte(FrameFolderList))
+	raw = append(raw, bytes.Repeat([]byte{0x33}, int(listBytes+1))...)
+	forbidEnd := int64(len(raw))
+
+	exactDigest := SHA256([]byte("exact-file-list"))
+	overFileDigest := SHA256([]byte("over-file-list"))
+	overFolderDigest := SHA256([]byte("over-folder-list"))
+	// Ensure exactDigest and overFileDigest are sorted strictly ascending.
+	if exactDigest.Compare(overFileDigest) > 0 {
+		exactDigest, overFileDigest = overFileDigest, exactDigest
+	}
+
+	type idxRow struct {
+		tag      byte
+		digest   Hash
+		offset   uint64
+		frameLen uint32
+	}
+	rows := []idxRow{
+		{byte(FrameRecord), root.Hash(), recOff, recLen},
+		{byte(FrameFileList), exactDigest, exactOff, exactLen},
+		{byte(FrameFileList), overFileDigest, overFileOff, overLen},
+		{byte(FrameFolderList), overFolderDigest, overFolderOff, overLen},
+	}
+
+	raw = binary.BigEndian.AppendUint32(raw, 0)
+	entryCount := uint64(len(rows))
+	raw = binary.BigEndian.AppendUint64(raw, entryCount)
+	indexOffset := uint64(len(raw))
+	for _, row := range rows {
+		raw = append(raw, row.tag)
+		raw = append(raw, row.digest.rawBytes()...)
+		raw = binary.BigEndian.AppendUint64(raw, row.offset)
+		raw = binary.BigEndian.AppendUint32(raw, row.frameLen)
+	}
+	raw = append(raw, HashAlgSHA256.Code(), 0, 0, 0)
+	raw = binary.BigEndian.AppendUint64(raw, entryCount)
+	raw = binary.BigEndian.AppendUint64(raw, indexOffset)
+	raw = append(raw, BundleIndexMagic...)
+
+	guarded := &guardedRangeReader{
+		Reader:      bytes.NewReader(raw),
+		forbidStart: forbidStart,
+		forbidEnd:   forbidEnd,
+	}
+	bs := must[*BundleStore](t)(NewBundleStore(guarded))
+	defer bs.Close()
+
+	// Exact-bound list entry succeeds on Size.
+	if gotSize, held, err := bs.Size(StoredFileList, exactDigest); err != nil || !held || gotSize != listBytes {
+		t.Fatalf("Size(exact) = (%d, %v, %v), want (%d, true, nil)", gotSize, held, err, listBytes)
+	}
+	// Oversized file list and folder list are rejected before any frame bytes are read.
+	for _, tc := range []struct {
+		name   string
+		kind   Stored
+		digest Hash
+	}{
+		{"oversized file list", StoredFileList, overFileDigest},
+		{"oversized folder list", StoredFolderList, overFolderDigest},
+	} {
+		if _, _, err := bs.Size(tc.kind, tc.digest); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s Size = %v, want ErrInvalidData", tc.name, err)
+		}
+		if _, err := bs.Has(tc.kind, tc.digest); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s Has = %v, want ErrInvalidData", tc.name, err)
+		}
+		if _, _, err := bs.Get(tc.kind, tc.digest); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s Get = %v, want ErrInvalidData", tc.name, err)
+		}
+		if _, err := bs.Lend(tc.kind, tc.digest, func([]byte) error { return nil }); !errors.Is(err, ErrInvalidData) {
+			t.Fatalf("%s Lend = %v, want ErrInvalidData", tc.name, err)
+		}
+	}
+	if guarded.touched.Load() {
+		t.Fatal("BundleStore read bytes from an oversized list frame")
+	}
+
+	// Part B: Intake.drain rejects oversized stored lists against record.Totals().ListBytes
+	// without reading them (when StoreSize is available) and without deleting sound lists.
+	base := NewMemoryStore()
+	b := NewBuilder(base, fixed)
+	soundFile := must[Target](t)(b.FileFromBytes(corpusBytes("two-chunk-sound-file", 32))) // 2 chunks -> 72 bytes list
+	soundFolder := must[Target](t)(b.Folder([]Entry{
+		plainEntry(t, "a.bin", soundFile),
+		plainEntry(t, "b.bin", soundFile),
+	}))
+	soundFolderBytes, ok, err := base.Get(StoredFolderList, soundFolder.Hash)
+	if err != nil || !ok || len(soundFolderBytes) == 0 {
+		t.Fatalf("missing sound folder list: ok=%v err=%v", ok, err)
+	}
+	soundFileBytes, ok, err := base.Get(StoredFileList, soundFile.Hash)
+	if err != nil || !ok || len(soundFileBytes) != 72 {
+		t.Fatalf("missing sound file list: ok=%v len=%d err=%v", ok, len(soundFileBytes), err)
+	}
+
+	forgedFolderRec := must[*Record](t)(NewRecord(soundFolder, Totals{Chunks: 0, ChunkBytes: 0, ListBytes: 0}, fixed, ExtraData{}))
+	forgedFolderRoot := forgedFolderRec.Root()
+	if err := base.Put(StoredRecord, forgedFolderRoot.Hash(), forgedFolderRec.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	forgedFileRec := must[*Record](t)(NewRecord(soundFile, Totals{Chunks: 1, ChunkBytes: 16, ListBytes: 36}, fixed, ExtraData{}))
+	forgedFileRoot := forgedFileRec.Root()
+	if err := base.Put(StoredRecord, forgedFileRoot.Hash(), forgedFileRec.Encode()); err != nil {
+		t.Fatal(err)
+	}
+
+	wrapped := &noListReadStore{MemoryStore: base}
+	for _, tc := range []struct {
+		name     string
+		root     Root
+		kind     Stored
+		hash     Hash
+		wantKeep []byte
+		expected uint64
+		actual   uint64
+	}{
+		{"folder list", forgedFolderRoot, StoredFolderList, soundFolder.Hash, soundFolderBytes, 0, uint64(len(soundFolderBytes))},
+		{"file list", forgedFileRoot, StoredFileList, soundFile.Hash, soundFileBytes, 36, uint64(len(soundFileBytes))},
+	} {
+		for _, fn := range []struct {
+			label string
+			run   func(Store) error
+		}{
+			{"VerifyWith(DiscardDamaged)", func(st Store) error {
+				_, err := VerifyWith(st, tc.root, VerifyOptions{DiscardDamaged: true, AllowFixedChunking: true})
+				return err
+			}},
+			{"NewIntakeWith", func(st Store) error {
+				_, err := NewIntakeWith(st, tc.root, IntakeOptions{AllowFixedChunking: true})
+				return err
+			}},
+		} {
+			err := fn.run(wrapped)
+			var told *Error
+			if !errors.Is(err, ErrTotalsMismatch) || !errors.As(err, &told) || told.What != "list bytes" || told.Expected != tc.expected || told.Actual != tc.actual {
+				t.Fatalf("%s via %s = %v, want ErrTotalsMismatch(list bytes %d vs %d)", tc.name, fn.label, err, tc.expected, tc.actual)
+			}
+			// Also verify plain Store without StoreSize behaves identically and preserves sound lists.
+			if err := fn.run(plainStore{base}); !errors.Is(err, ErrTotalsMismatch) {
+				t.Fatalf("%s plainStore via %s = %v, want ErrTotalsMismatch", tc.name, fn.label, err)
+			}
+		}
+		kept, held, err := base.Get(tc.kind, tc.hash)
+		if err != nil || !held || !bytes.Equal(kept, tc.wantKeep) {
+			t.Fatalf("%s was harmed or removed from shared store: held=%v err=%v", tc.name, held, err)
+		}
+	}
+	if got := wrapped.listGets.Load(); got != 0 {
+		t.Fatalf("Intake.drain called Get %d times on oversized lists, want 0", got)
+	}
+}
+
+func TestBundleStoreCloseInvalidatesRecordAndCachedIndexBlocks(t *testing.T) {
+	source := NewMemoryStore()
+	builder := NewBuilder(source, FastCDCV1)
+	fileTarget := must[Target](t)(builder.FileFromBytes([]byte("close invalidates cached lookups")))
+	top := must[Target](t)(builder.Folder([]Entry{plainEntry(t, "note.txt", fileTarget)}))
+	root := must[Root](t)(builder.Finish(top, ExtraData{}))
+	fileList := must[*FileList](t)(FileOf(source, fileTarget))
+	chunkHash := fileList.Items()[0].Hash
+
+	path := filepath.Join(t.TempDir(), "close-test.bundle")
+	out := must[*os.File](t)(os.Create(path))
+	if err := Export(source, root, out); err != nil {
+		_ = out.Close()
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := must[[]byte](t)(os.ReadFile(path))
+
+	cases := []struct {
+		name string
+		open func() *BundleStore
+	}{
+		{"OpenBundleStore", func() *BundleStore { return must[*BundleStore](t)(OpenBundleStore(path)) }},
+		{"NewBundleStore(ReaderAt)", func() *BundleStore { return must[*BundleStore](t)(NewBundleStore(bytes.NewReader(raw))) }},
+		{"NewBundleStore(ReadSeekerOnly)", func() *BundleStore {
+			return must[*BundleStore](t)(NewBundleStore(&readSeekerOnly{r: bytes.NewReader(raw)}))
+		}},
+	}
+
+	targets := []struct {
+		label string
+		kind  Stored
+		hash  Hash
+	}{
+		{"record", StoredRecord, root.Hash()},
+		{"folder list", StoredFolderList, top.Hash},
+		{"file list", StoredFileList, fileTarget.Hash},
+		{"chunk", StoredChunk, chunkHash},
+		{"missing", StoredChunk, SHA256([]byte("not-present"))},
+		{"other alg", StoredChunk, HashOf(HashAlgSHA3_512, []byte("other"))},
+	}
+
+	for _, tc := range cases {
+		bs := tc.open()
+
+		// Warm up both splits and indexCache before closing.
+		for _, item := range targets[:4] {
+			if _, held, err := bs.Size(item.kind, item.hash); err != nil || !held {
+				t.Fatalf("%s pre-close Size(%s) = (%v, %v)", tc.name, item.label, held, err)
+			}
+			if held, err := bs.Has(item.kind, item.hash); err != nil || !held {
+				t.Fatalf("%s pre-close Has(%s) = (%v, %v)", tc.name, item.label, held, err)
+			}
+			if _, held, err := bs.Get(item.kind, item.hash); err != nil || !held {
+				t.Fatalf("%s pre-close Get(%s) = (%v, %v)", tc.name, item.label, held, err)
+			}
+		}
+		if bs.splits.Load() == nil {
+			t.Fatalf("%s: splits not populated before Close", tc.name)
+		}
+		cachedBefore := false
+		for i := range bs.indexCache {
+			if bs.indexCache[i].Load() != nil {
+				cachedBefore = true
+				break
+			}
+		}
+		if !cachedBefore {
+			t.Fatalf("%s: indexCache not populated before Close", tc.name)
+		}
+
+		// Close (twice, verifying idempotency) must clear caches and invalidate all lookups.
+		if err := bs.Close(); err != nil {
+			t.Fatalf("%s Close #1: %v", tc.name, err)
+		}
+		if err := bs.Close(); err != nil {
+			t.Fatalf("%s Close #2: %v", tc.name, err)
+		}
+		if bs.splits.Load() != nil {
+			t.Fatalf("%s: splits not cleared by Close", tc.name)
+		}
+		for i := range bs.indexCache {
+			if bs.indexCache[i].Load() != nil {
+				t.Fatalf("%s: indexCache[%d] not cleared by Close", tc.name, i)
+			}
+		}
+
+		for _, item := range targets {
+			if _, _, err := bs.Size(item.kind, item.hash); !errors.Is(err, os.ErrClosed) || !errors.Is(err, ErrStream) {
+				t.Fatalf("%s post-close Size(%s) = %v, want os.ErrClosed + ErrStream", tc.name, item.label, err)
+			}
+			if _, err := bs.Has(item.kind, item.hash); !errors.Is(err, os.ErrClosed) || !errors.Is(err, ErrStream) {
+				t.Fatalf("%s post-close Has(%s) = %v, want os.ErrClosed + ErrStream", tc.name, item.label, err)
+			}
+			if _, _, err := bs.Get(item.kind, item.hash); !errors.Is(err, os.ErrClosed) || !errors.Is(err, ErrStream) {
+				t.Fatalf("%s post-close Get(%s) = %v, want os.ErrClosed + ErrStream", tc.name, item.label, err)
+			}
+			if _, err := bs.Lend(item.kind, item.hash, func([]byte) error { return nil }); !errors.Is(err, os.ErrClosed) || !errors.Is(err, ErrStream) {
+				t.Fatalf("%s post-close Lend(%s) = %v, want os.ErrClosed + ErrStream", tc.name, item.label, err)
+			}
 		}
 	}
 }

@@ -45,6 +45,7 @@ This is the format that the Rust, Go and Swift libraries write and check. It say
   - There are 32 values at most.
   - A value's name is 1 to 64 bytes of UTF-8. A value is 0 to 1,024 bytes.
   - The values come in the order of their names' bytes, and no name comes twice.
+  - Names starting with `scionic.` are reserved in an entry as they are in the record ("The record and the root"): a builder writes no entry that holds one, and a reader passes over it and loses nothing.
 - **A folder's list** is its entries one after the other, in the order of their names' bytes, with no name twice. A folder with no entries has a list of no bytes.
 - **A folder's size** is the sum of its entries' sizes. A sum that does not fit in 64 bits is an error.
 - **A folder's hash:** `H(0x11 + count (8) + size (8) + list hash (L))`.
@@ -206,7 +207,7 @@ A bundle carries a whole tree in one deterministic file that supports **both zer
 4. **Index entry count (8 bytes):** `entry_count (8)`, equal to `1 + unique_folders + unique_files + unique_chunks`.
 5. **Sorted fixed-width index (`entry_count` entries, sorted strictly ascending by `(kind_byte, digest)`):**
    - `kind_byte (1)`: `0x20` (record), `0x21` (file list), `0x22` (folder list), or `0x25` (chunk)
-   - `digest (L)`: `32` bytes for SHA-256, `64` bytes for SHA3-512
+   - `digest (L)`: the hash that the tree names the thing by, `32` bytes for SHA-256 and `64` bytes for SHA3-512: the root `H(record)` for `0x20`, the file's hash for `0x21`, the folder's hash for `0x22` (`H(0x10 + ...)` and `H(0x11 + ...)`, not the list hash), and the chunk's hash for `0x25`
    - `frame_offset (8)`: byte offset from byte `0` of the bundle to that frame's 4-byte length prefix
    - `frame_len (4)`: frame body length in bytes (excluding the 4-byte length prefix, inclusive of the 1-byte frame kind tag)
    - Entry width is `45` bytes for SHA-256 and `77` bytes for SHA3-512. Entry `0` is always the single record at offset `8`.

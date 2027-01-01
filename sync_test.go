@@ -794,3 +794,62 @@ func TestFetchFileHandlesOneChunkPerReplyInOrder(t *testing.T) {
 		t.Fatalf("peer.requests = %d, want 152", peer.requests)
 	}
 }
+
+func TestFetchFileDoesNotPersistListRejectedByStep2(t *testing.T) {
+	fixed := must[Chunking](t)(FixedChunking(16))
+
+	// 1. A fetched FileList that lists the same chunk hash with two conflicting
+	// lengths passes Step 1 (hash, size, fixed-16 chunking) and is rejected in
+	// Step 2; it must NOT be persisted in the store.
+	soundBytes := []byte("0123456789abcdef")
+	soundHash := SHA256(soundBytes)
+	conflictList := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{
+		{Hash: soundHash, Length: 16},
+		{Hash: soundHash, Length: 8},
+	}))
+	conflictPeer := scriptedPeer(func([]byte) [][]byte {
+		return [][]byte{FileListFrame(conflictList.Encode())}
+	})
+	dest := NewMemoryStore()
+	if _, err := FetchFileWith(dest, conflictList.Target(), fixed, conflictPeer, fixedIntakeOptions()); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("conflicting duplicate chunk length = %v, want ErrSizeMismatch", err)
+	}
+	if held, err := dest.Has(StoredFileList, conflictList.Hash()); err != nil || held {
+		t.Fatalf("Step-2-rejected conflicting FileList was persisted: held=%v err=%v", held, err)
+	}
+
+	// 2. Same rejection when replacing a corrupt FileList already in the store:
+	// the corrupt entry is removed and the rejected fetched list is not kept.
+	corruptStore := NewMemoryStore()
+	if err := corruptStore.Put(StoredFileList, conflictList.Hash(), []byte("corrupt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FetchFileWith(corruptStore, conflictList.Target(), fixed, conflictPeer, fixedIntakeOptions()); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("corrupt-then-conflicting = %v, want ErrSizeMismatch", err)
+	}
+	if held, err := corruptStore.Has(StoredFileList, conflictList.Hash()); err != nil || held {
+		t.Fatalf("Step-2-rejected FileList persisted after corrupt removal: held=%v err=%v", held, err)
+	}
+
+	// 3. A fetched FileList whose chunk length disagrees with a held sound chunk
+	// must be rejected in Step 2 WITHOUT deleting the sound chunk AND WITHOUT
+	// persisting the lying FileList.
+	soundStore := NewMemoryStore()
+	if err := soundStore.Put(StoredChunk, soundHash, soundBytes); err != nil {
+		t.Fatal(err)
+	}
+	lyingList := must[*FileList](t)(NewFileList(HashAlgSHA256, []ChunkRef{{Hash: soundHash, Length: 8}}))
+	lyingPeer := scriptedPeer(func([]byte) [][]byte {
+		return [][]byte{FileListFrame(lyingList.Encode())}
+	})
+	if _, err := FetchFileWith(soundStore, lyingList.Target(), fixed, lyingPeer, fixedIntakeOptions()); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("lying list vs held sound chunk = %v, want ErrSizeMismatch", err)
+	}
+	if held, err := soundStore.Has(StoredFileList, lyingList.Hash()); err != nil || held {
+		t.Fatalf("Step-2-rejected lying FileList was persisted: held=%v err=%v", held, err)
+	}
+	kept, found, err := soundStore.Get(StoredChunk, soundHash)
+	if err != nil || !found || !bytes.Equal(kept, soundBytes) {
+		t.Fatalf("sound chunk was harmed or removed: found=%v err=%v", found, err)
+	}
+}

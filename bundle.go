@@ -73,12 +73,17 @@ func minFrameLen(alg HashAlg, kindTag byte) (int, bool) {
 	}
 }
 
-func maxFrameLen(alg HashAlg, kindTag byte) (int, bool) {
+// maxFrameLen is the most bytes that a frame can have. No list of a tree is
+// longer than its record says that all of its lists are together, so a longer
+// one is refused before its bytes are read.
+func maxFrameLen(alg HashAlg, kindTag byte, listBytes uint64) (uint64, bool) {
 	switch FrameKind(kindTag) {
 	case FrameRecord:
-		return alg.MaxRecordBytes(), true
+		return uint64(alg.MaxRecordBytes()), true
 	case FrameChunk:
 		return MaxChunkBytes + 1, true
+	case FrameFileList, FrameFolderList:
+		return max(listBytes, listBytes+1), true
 	default:
 		return 0, false
 	}
@@ -98,7 +103,7 @@ func decodeIndexEntry(alg HashAlg, raw []byte) (tag byte, digest []byte, offset 
 	return tag, digest, offset, frameLen
 }
 
-func validateFrameBounds(alg HashAlg, framesEnd uint64, tag byte, frameOffset uint64, frameLen uint32) error {
+func validateFrameBounds(alg HashAlg, framesEnd, listBytes uint64, tag byte, frameOffset uint64, frameLen uint32) error {
 	minLen, ok := minFrameLen(alg, tag)
 	if !ok {
 		return invalid("a bundle index entry has an unknown kind")
@@ -107,7 +112,7 @@ func validateFrameBounds(alg HashAlg, framesEnd uint64, tag byte, frameOffset ui
 	if lenU64 < uint64(minLen) {
 		return invalid("a bundle index entry has an invalid frame length")
 	}
-	if maxLen, bounded := maxFrameLen(alg, tag); bounded && lenU64 > uint64(maxLen) {
+	if maxLen, bounded := maxFrameLen(alg, tag, listBytes); bounded && lenU64 > maxLen {
 		return invalid("a bundle index entry exceeds the maximum frame length")
 	}
 	if frameOffset < uint64(len(BundleMagic)) {
@@ -227,12 +232,14 @@ type BundleStore struct {
 	reader          io.ReadSeeker
 	readerAt        io.ReaderAt
 	closer          io.Closer
+	closed          atomic.Bool
 	indexCache      [indexCacheSlots]atomic.Pointer[cachedIndexBlock]
 	splits          atomic.Pointer[[2]uint64]
 	scratchPool     sync.Pool
 	root            Root
 	alg             HashAlg
 	recordFrameLen  uint32
+	listBytes       uint64
 	framesEnd       uint64
 	indexOffset     uint64
 	entryCount      uint64
@@ -419,6 +426,7 @@ func newBundleStore(r io.ReadSeeker, closer io.Closer) (*BundleStore, error) {
 		root:            root,
 		alg:             alg,
 		recordFrameLen:  len0,
+		listBytes:       record.Totals().ListBytes,
 		framesEnd:       framesEnd,
 		indexOffset:     indexOffset,
 		entryCount:      entryCount,
@@ -426,10 +434,17 @@ func newBundleStore(r io.ReadSeeker, closer io.Closer) (*BundleStore, error) {
 	}, nil
 }
 
-// Close closes the underlying file if the BundleStore was opened with
-// [OpenBundleStore]. It is safe to call more than once.
+// Close ends the use of the BundleStore: every later lookup fails with an
+// error that matches [os.ErrClosed]. It also closes the underlying file if the
+// BundleStore was opened with [OpenBundleStore]. It is safe to call more than
+// once.
 func (s *BundleStore) Close() error {
 	s.lock.Lock()
+	s.closed.Store(true)
+	for i := range s.indexCache {
+		s.indexCache[i].Store(nil)
+	}
+	s.splits.Store(nil)
 	closer := s.closer
 	s.closer = nil
 	s.lock.Unlock()
@@ -597,7 +612,7 @@ func (s *BundleStore) searchBlock(blockIdx uint64, targetTag byte, targetDigest 
 		return blockSearch{kind: blockSearchBefore, pos: blkStart}, nil
 	}
 	if cmpFirst == 0 {
-		if err := validateFrameBounds(s.alg, s.framesEnd, fTag, fOff, fLen); err != nil {
+		if err := validateFrameBounds(s.alg, s.framesEnd, s.listBytes, fTag, fOff, fLen); err != nil {
 			return blockSearch{}, err
 		}
 		return blockSearch{kind: blockSearchFound, pos: fOff, frameLen: fLen}, nil
@@ -613,7 +628,7 @@ func (s *BundleStore) searchBlock(blockIdx uint64, targetTag byte, targetDigest 
 		return blockSearch{kind: blockSearchAfter, pos: blkEnd}, nil
 	}
 	if cmpLast == 0 {
-		if err := validateFrameBounds(s.alg, s.framesEnd, lTag, lOff, lLen); err != nil {
+		if err := validateFrameBounds(s.alg, s.framesEnd, s.listBytes, lTag, lOff, lLen); err != nil {
 			return blockSearch{}, err
 		}
 		return blockSearch{kind: blockSearchFound, pos: lOff, frameLen: lLen}, nil
@@ -632,7 +647,7 @@ func (s *BundleStore) searchBlock(blockIdx uint64, targetTag byte, targetDigest 
 		} else if cmp > 0 {
 			hi = mid
 		} else {
-			if err := validateFrameBounds(s.alg, s.framesEnd, eTag, eOff, eLen); err != nil {
+			if err := validateFrameBounds(s.alg, s.framesEnd, s.listBytes, eTag, eOff, eLen); err != nil {
 				return blockSearch{}, err
 			}
 			return blockSearch{kind: blockSearchFound, pos: eOff, frameLen: eLen}, nil
@@ -642,6 +657,9 @@ func (s *BundleStore) searchBlock(blockIdx uint64, targetTag byte, targetDigest 
 }
 
 func (s *BundleStore) lookup(kind Stored, hash Hash) (uint64, uint32, bool, error) {
+	if s.closed.Load() {
+		return 0, 0, false, streamError("look in a bundle", os.ErrClosed)
+	}
 	if hash.Alg() != s.alg {
 		return 0, 0, false, nil
 	}

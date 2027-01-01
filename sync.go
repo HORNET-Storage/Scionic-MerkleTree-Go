@@ -693,6 +693,7 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 	}
 
 	// 1. Obtain and verify the FileList from the store or peer.
+	var fetched []byte
 	list, err := loadFile(store, file)
 	switch {
 	case err == nil && list != nil:
@@ -700,7 +701,7 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 			return nil, err
 		}
 	case err == nil:
-		list, err = fetchFileList(store, file, chunking, peer)
+		list, fetched, err = fetchFileList(file, chunking, peer)
 		if err != nil {
 			return nil, err
 		}
@@ -708,7 +709,7 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 		if err := store.Remove(StoredFileList, file.Hash); err != nil {
 			return nil, err
 		}
-		list, err = fetchFileList(store, file, chunking, peer)
+		list, fetched, err = fetchFileList(file, chunking, peer)
 		if err != nil {
 			return nil, err
 		}
@@ -757,6 +758,13 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 			return nil, err
 		}
 		missing = append(missing, missingChunk{index: uint64(index), item: item})
+	}
+
+	// The list has passed its last check, so now it may be kept.
+	if fetched != nil {
+		if err := store.Put(StoredFileList, file.Hash, fetched[1:]); err != nil {
+			return nil, err
+		}
 	}
 
 	// 3. Fetch missing chunks in pipelined contiguous ranges, verifying every
@@ -895,38 +903,38 @@ func FetchFileWith(store Store, file Target, chunking Chunking, peer Peer, optio
 	return list, nil
 }
 
-func fetchFileList(store Store, file Target, chunking Chunking, peer Peer) (*FileList, error) {
+// fetchFileList asks for a file's list, and gives the frame that it came in
+// too. The list is not kept here: FetchFileWith still has to hold it against
+// itself and against the chunks that are held.
+func fetchFileList(file Target, chunking Chunking, peer Peer) (*FileList, []byte, error) {
 	_, most := chunking.CountBounds(file.Size)
 	most = min(most, MaxListItems)
 	limit := max(timesPlus(most, file.Alg().ListItemBytes(), 1), 2)
 	frame, err := askOne(peer, RequestFile(file.Hash), limit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	shown, err := DecodeFrame(frame)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if shown.Kind != FrameFileList {
-		return nil, otherKind()
+		return nil, nil, otherKind()
 	}
 	list, err := DecodeFileList(file.Alg(), shown.Bytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if list.Hash() != file.Hash {
-		return nil, hashMismatch("a file's list")
+		return nil, nil, hashMismatch("a file's list")
 	}
 	if list.Size() != file.Size {
-		return nil, sizeMismatch("a file's list", file.Size, list.Size())
+		return nil, nil, sizeMismatch("a file's list", file.Size, list.Size())
 	}
 	if err := list.CheckChunking(chunking); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := store.Put(StoredFileList, file.Hash, shown.Bytes); err != nil {
-		return nil, err
-	}
-	return list, nil
+	return list, frame, nil
 }
 
 // Entries is a branch of a folder's entries, as a peer showed it and as it was
@@ -1572,7 +1580,7 @@ func verifyStreamBundleFooter(input *steady, root Root, summary *Summary, frames
 			return err
 		}
 		tag, digest, frameOffset, frameLen := decodeIndexEntry(alg, raw[:width])
-		if err := validateFrameBounds(alg, framesEnd, tag, frameOffset, frameLen); err != nil {
+		if err := validateFrameBounds(alg, framesEnd, summary.Record.Totals().ListBytes, tag, frameOffset, frameLen); err != nil {
 			return err
 		}
 		if idx == 0 {
